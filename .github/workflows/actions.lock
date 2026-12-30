@@ -14,6 +14,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
+        - 'akiomik/.github@main'
         - 'codecov/codecov-action@v7.1.1'
         - 'taiki-e/install-action@v2.91.1'
     '.github/workflows/spelling.yml':
@@ -49,6 +50,11 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
+    'akiomik/.github@main':
+        ref: 'main'
+        commit: 'sha1-6e6dd12ebb6f7bd995b835a79bcc2f6a847587a6'
+        owner_id: 1457682
+        repo_id: 671359373
     'codecov/codecov-action@v7.1.1':
         ref: 'v7.1.1'
         commit: 'sha1-303a32d7a59b442fa8d48b6a1cc6825c09c847a5'
