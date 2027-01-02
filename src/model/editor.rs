@@ -77,7 +77,8 @@ impl<'a> Editor<'a> {
 
     /// What is in the composer as a draft to hand over, and the time to date it.
     ///
-    /// That is `now`, unless the same draft was sent before. See [`Draft::sent`].
+    /// That is `now`, unless the same draft was sent before: then it is the time it was first
+    /// dated, which makes it the same event.
     pub fn draft_to_send(&self, now: Timestamp) -> (Draft, Timestamp) {
         let content = self.get_content();
         let mut sent = self.sent.clone();
