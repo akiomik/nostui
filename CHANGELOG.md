@@ -9,6 +9,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
 ### Added
 
 - `i` opens the selected author's timeline in a tab and `m` opens your mentions
@@ -79,6 +81,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   repeats. Until nostui is restarted, a note gets no second one unless the first failed
 - A note holding nothing but spaces or blank lines is no longer published
 - The selection stays on the same note when an older one arrives
+- The home timeline no longer stays empty and `loading...` when a relay answers
+  faster than nostui starts listening
 - nostui no longer keeps a CPU core busy while it has nothing to do
 
 ### Security
@@ -88,5 +92,6 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   [private keys were compromised](https://emudhra.we-have-a-problem.com/). The
   v0.1.1 binaries accept one, so whoever holds such a key can pass for any relay
 
-[unreleased]: https://github.com/akiomik/nostui/compare/v0.1.1...HEAD
+[unreleased]: https://github.com/akiomik/nostui/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/akiomik/nostui/releases/tag/v0.2.0
 [releases]: https://github.com/akiomik/nostui/releases

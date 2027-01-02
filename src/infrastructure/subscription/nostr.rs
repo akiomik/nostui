@@ -100,6 +100,10 @@ impl NostrEvents {
                 let [feed_backward_filter, feed_forward_filter, profile_filter] =
                     home_feed_filters(followings, Timestamp::now());
 
+                // Before subscribing: what a relay sends before this exists is not in it, and
+                // a relay that answers at once would leave the tab empty and loading.
+                let notifications = client.notifications();
+
                 // Subscribe to both feed and profile data concurrently
                 let result = tokio::try_join!(
                     client.subscribe(feed_backward_filter),
@@ -124,7 +128,7 @@ impl NostrEvents {
                     });
                 }
 
-                client.notifications()
+                notifications
             }
             Err(_) => {
                 // If initialization fails, still create notifications channel for commands
