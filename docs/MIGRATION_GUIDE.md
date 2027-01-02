@@ -114,11 +114,9 @@ The render half of this was already addressed: nostui stopped redrawing for tick
 
 **Impact:**
 
-1. **As a user**: the counter is gone from the screen, and an idle nostui now genuinely idles — with one `nip-38` exception, below. If you were watching it to see whether the application was keeping up, there is no replacement; the logs are the remaining diagnostic.
+1. **As a user**: the counter is gone from the screen, and an idle nostui now genuinely idles. If you were watching it to see whether the application was keeping up, there is no replacement; the logs are the remaining diagnostic.
 
-   **If you use `nip-38`**, one thing to know: the tick used to re-check nostui's subscriptions sixteen times a second, so a media source that had stopped was picked back up within 62 ms whatever else was going on. That re-check now happens whenever any other message arrives — a note from a relay, a keypress. On a feed with traffic it is no different in practice. On a nostui sitting with nothing to do, a media source that dies stays dead until something else happens, and "now playing" stops with it. Touching any key is enough.
-
-   The other `nip-38` case is unchanged and worth knowing separately: on a host where the media source cannot be started at all, nostui retries it as fast as it fails, with no backoff. Both are [#529](https://github.com/akiomik/nostui/issues/529).
+   **If you use `nip-38`** and the source of "now playing" cannot be started or reports that it has ended, nostui starts it again by itself, waiting longer each time. After five retries without success, about half a minute, it says so in the status bar and stops trying. Restart nostui to try again.
 
 2. **In custom code**: remove references to `state.fps`. There is no equivalent to read.
 
@@ -163,7 +161,7 @@ Drop the option wherever nostui is launched — a shell alias, a `.desktop` entr
 **Note:**
 There is no direct replacement, and no remaining option that behaves like the old throttle — nostui takes no options at all now beyond `--help` and `--version`.
 
-Nothing is needed in the idle direction: with the FPS counter and its tick gone, an idle nostui neither renders nor runs an update pass — barring the `nip-38` cases in the impact list above. What has no ceiling any more is relay traffic. Redraws follow inbound events instead of being clamped to 16 fps, so a busy home feed can redraw more often than it used to.
+Nothing is needed in the idle direction: with the FPS counter and its tick gone, an idle nostui neither renders nor runs an update pass. What has no ceiling any more is relay traffic. Redraws follow inbound events instead of being clamped to 16 fps, so a busy home feed can redraw more often than it used to.
 
 ---
 

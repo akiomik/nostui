@@ -59,12 +59,19 @@ nostr-sdk = { version = "0.45", features = ["local-relay"] }
 predicates = "3"
 pretty_assertions = "1"
 rstest = "0.29"
+# Repeated from `[dependencies]` for `test-util`, which is what lets a test pause the
+# clock instead of waiting out a retry delay.
+tokio = { version = "1", features = ["test-util"] }
 
 # `tests/terminal.rs` runs the built binary on a pseudo-terminal and reads the screen it
 # draws. Unix only, as that file is.
 [target.'cfg(unix)'.dev-dependencies]
 portable-pty = "0.9"
 vt100 = "0.18"
+
+# What a media player says on the session bus, which nostui hears through nowhear.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [lints.clippy]
 absolute_paths = "warn"

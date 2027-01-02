@@ -20,7 +20,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   an `npub`, nostui is read-only. When `key` is set, `privatekey` is not used
 - **Breaking:** `config.yml` is read as well as `config.yaml`, which overrides it
 - `nip-38` in the configuration, which broadcasts the track you are playing as
-  your music status. It is off unless you turn it on
+  your music status. It is off unless you turn it on. When nostui cannot tell
+  what is playing it tries again, and the status bar says so once it gives up
 - A reply names the people it mentions, rather than showing only the ID of the
   note it answers
 - A note shows the client it was posted from, when it says

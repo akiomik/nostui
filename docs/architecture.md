@@ -224,21 +224,12 @@ composition driver and the only place that bridges the framework:
   reflected yet. So a restart takes a message from somewhere else, and may take
   more than one.
 
-  `media` is the only source that ends on its own in practice: its stream ends
-  when the build fails, and on Linux when nowhear's D-Bus task dies afterwards.
-  (`NostrEvents` ends too, but only when its command channel closes, which
-  `close_connection` does at quit, or on a `ClientNotification::Shutdown` that
-  nostui never asks for; neither leaves an application running without it.) On a
-  live feed the next message is immediate, so neither media failure is visible;
-  on a nostui with no traffic and no input there is no next message, and it stays
-  stopped. The tick used to supply one every 62 ms, which is what made both
-  cases self-healing.
-
-  Both are tracked in [#529](https://github.com/akiomik/nostui/issues/529). The
-  unbuildable case has a second face: its error *is* a message, so it can drive
-  its own restart and fail again with no backoff — whether it does is the race
-  above. The error is the one media message that still redraws, which is the only
-  thing costing that loop anything per iteration until #529 bounds it properly.
+  No source relies on that. `NostrEvents` ends only when its command channel
+  closes, which `close_connection` does at quit, or on a
+  `ClientNotification::Shutdown` that nostui never asks for. `MediaEvents` can
+  fail at any time, so it retries by itself, with growing delays and a limit, and
+  once it has given up it stays silent rather than ending: ending would hand the
+  decision back to tears, which has neither.
 - `instances` reports nothing, since no reducer is composed here.
 - `view` renders the components against `&AppState`.
 - input handling maps key events to a configured `Action` and then to an `AppMsg`.

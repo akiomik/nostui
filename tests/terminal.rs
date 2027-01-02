@@ -26,6 +26,8 @@ use nostr_sdk::prelude::*;
 use nostui::Result;
 use pretty_assertions::assert_eq;
 
+#[cfg(target_os = "linux")]
+use support::session_bus::SessionBus;
 use support::{Nostui, World};
 
 const CTRL_C: &str = "\x03";
@@ -406,6 +408,28 @@ async fn a_relay_that_is_not_there_leaves_nostui_usable() -> Result<()> {
     nostui.press("q")?;
 
     assert!(nostui.wait_for_exit()?.success());
+
+    Ok(())
+}
+
+/// The track can only arrive through a source opened after the first one failed, and
+/// nobody presses a key to help it along (#529).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_track_is_shown_even_if_the_session_bus_was_late() -> Result<()> {
+    let world = World::new().await?;
+    let mut bus = SessionBus::not_started("late");
+    let nostui = Nostui::start_with_env(
+        &world.config_with_music_status(),
+        &[("DBUS_SESSION_BUS_ADDRESS", &bus.address())],
+    )?;
+    nostui.wait_for_log("media source failed");
+
+    bus.start()?;
+    let player = tokio::spawn(async move { bus.play("Song", "Artist").await });
+
+    nostui.wait_for_text("[Music] Song - Artist");
+    player.abort();
 
     Ok(())
 }
