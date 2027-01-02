@@ -5,6 +5,7 @@
 
 pub mod editor;
 pub mod name_with_handle;
+pub mod notice;
 pub mod public_key;
 pub mod shrink_text;
 pub mod status_bar;
