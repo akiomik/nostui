@@ -461,6 +461,18 @@ mod tests {
         "`keybindings.Home.<hoem>` in ",
         "names a key nostui does not know: hoem"
     )]
+    #[case::unpaired_bracket(
+        "bracket",
+        r#"{"Home": {"<z": "Quit"}}"#,
+        "`keybindings.Home.<z` in ",
+        "has a `<` or `>` without its pair"
+    )]
+    #[case::screen_that_is_not_a_table(
+        "not-a-table",
+        r#"{"Home": "Quit"}"#,
+        "`keybindings.Home` in ",
+        "has to be a table of keybindings"
+    )]
     fn a_keybinding_that_would_never_work_is_refused_by_name(
         #[case] case: &str,
         #[case] keybindings: &str,
@@ -500,6 +512,17 @@ mod tests {
               rename it to `key`"
             ]
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_privatekey_that_does_not_parse_is_an_error_under_its_own_name() -> eyre::Result<()> {
+        let error = ConfigDir::new("privatekey-typo")?
+            .with("config.json", r#"{"privatekey": "nsec1typo"}"#)?
+            .error()?;
+
+        assert_eq!(error, "`privatekey` is not a valid nsec");
 
         Ok(())
     }
