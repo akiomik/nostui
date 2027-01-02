@@ -287,7 +287,7 @@ impl<'a> TearsApp<'a> {
     /// Handle key input in Normal mode
     fn handle_normal_mode_key(&mut self, key: KeyEvent) -> Command<AppMsg> {
         // First, try to resolve from configured keybindings
-        if let Some(action) = self.config.keybindings.home.get(&vec![key]) {
+        if let Some(action) = self.config.keybindings.home.get(&key) {
             return self.handle_action(action.clone());
         }
 
@@ -606,7 +606,7 @@ mod tests {
     /// lookup and not what the shipped defaults happen to say.
     fn store_with_binding(key: KeyEvent, action: KeyAction) -> TestStore<TearsApp<'static>> {
         let mut flags = create_test_flags();
-        flags.config.keybindings.home.insert(vec![key], action);
+        flags.config.keybindings.home.insert(key, action);
         TestStore::new(flags)
     }
 

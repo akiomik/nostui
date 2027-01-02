@@ -2110,7 +2110,6 @@ dependencies = [
  "directories",
  "futures",
  "human-panic",
- "json5",
  "libc",
  "log",
  "nostr-sdk",

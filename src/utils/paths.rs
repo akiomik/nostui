@@ -5,18 +5,21 @@ use directories::ProjectDirs;
 
 pub static PROJECT_NAME: LazyLock<String> =
     LazyLock::new(|| env!("CARGO_CRATE_NAME").to_uppercase());
-pub static DATA_FOLDER: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-    env::var(format!("{}_DATA", *PROJECT_NAME))
-        .ok()
-        .map(PathBuf::from)
-});
-pub static CONFIG_FOLDER: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-    env::var(format!("{}_CONFIG", *PROJECT_NAME))
-        .ok()
-        .map(PathBuf::from)
-});
+pub static DATA_FOLDER: LazyLock<Option<PathBuf>> =
+    LazyLock::new(|| directory_from(env::var(format!("{}_DATA", *PROJECT_NAME)).ok()));
+pub static CONFIG_FOLDER: LazyLock<Option<PathBuf>> =
+    LazyLock::new(|| directory_from(env::var(format!("{}_CONFIG", *PROJECT_NAME)).ok()));
 pub static LOG_ENV: LazyLock<String> = LazyLock::new(|| format!("{}_LOGLEVEL", *PROJECT_NAME));
 pub static LOG_FILE: LazyLock<String> = LazyLock::new(|| format!("{}.log", env!("CARGO_PKG_NAME")));
+
+/// The directory a variable names. A blank one names none: it is what
+/// `NOSTUI_CONFIG="$SOMETHING_UNSET"` produces, and what clearing an override looks like
+/// ([#580](https://github.com/akiomik/nostui/issues/580)).
+fn directory_from(variable: Option<String>) -> Option<PathBuf> {
+    variable
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
 
 fn project_directory() -> Option<ProjectDirs> {
     ProjectDirs::from("io", "0m1", env!("CARGO_PKG_NAME"))
@@ -106,8 +109,15 @@ mod tests {
 
     use super::*;
 
-    /// `tests/first_run.rs` reaches this through the binary, but only on Unix — see the
-    /// case there for why.
+    #[test]
+    fn a_blank_variable_names_no_directory_and_any_other_value_names_one() {
+        assert_eq!(
+            [None, Some(""), Some("cfg"), Some(" ")]
+                .map(|value| directory_from(value.map(ToOwned::to_owned))),
+            [None, None, Some("cfg".into()), Some(" ".into())]
+        );
+    }
+
     #[test]
     fn an_empty_directory_resolves_to_the_working_one() -> Result<(), io::Error> {
         assert_eq!(resolved(PathBuf::new()), env::current_dir()?);

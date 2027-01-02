@@ -12,14 +12,14 @@ This document describes breaking changes and how to migrate your configuration.
 - The `Suspend` key action has been removed from keybindings
 - `SystemMsg::Suspend` has been removed from the message system
 - `Ctrl-z` keybinding support has been removed from the default configuration
-- A configuration that still binds a key to `Suspend` stops nostui from starting, with `enum Action does not have variant constructor Suspend`. The configuration v0.1.1 ships binds `<Ctrl-z>` to it, so a copy of that file is affected
-- `Tick`, `Render`, `Resume`, `Refresh` and `Help` were accepted as action names too, and are refused in the same way
+- A configuration that still binds a key to `Suspend`, as the one v0.1.1 ships does for `<Ctrl-z>`, is read as before. The key does nothing, and a warning in the log names the binding
+- `Tick`, `Render`, `Resume`, `Refresh` and `Help` were accepted as action names too, and are treated in the same way
 
 **Migration steps:**
 
-1. **Remove Suspend keybinding from your config file**
+1. **Remove the keybinding from your config file**
 
-   If you have a custom configuration file (e.g., `~/.config/nostui/config.json5`), remove any mappings to `Suspend` or to the other names above:
+   This is optional, and stops the warning. Remove any mappings to `Suspend` or to the other names above:
 
    ```diff
    {
@@ -43,6 +43,54 @@ This document describes breaking changes and how to migrate your configuration.
 If you need to temporarily background the application:
 - Use `q` or `Ctrl-c` to quit cleanly
 - Restart the application when needed
+
+---
+
+#### Changed: Keybindings that cannot work are refused
+
+**What changed:**
+- A binding to a sequence of keys, such as `<z><x>`, stops nostui from starting. In v0.1.1 a sequence worked only when every key arrived within one tick, and there is no tick any more
+- The error for this, and for an unknown screen, action or key, names the binding and the file
+
+**Migration steps:**
+
+Bind a single key instead:
+
+```diff
+{
+  "keybindings": {
+    "Home": {
+-     "<z><x>": "Quit"
++     "<z>": "Quit"
+    }
+  }
+}
+```
+
+---
+
+#### Removed: `styles`
+
+**What changed:**
+- `styles` is ignored, whatever it holds, and a warning in the log says so. No version of nostui has drawn anything with it
+
+**Migration steps:**
+
+None needed. Remove `styles` from your config file to stop the warning.
+
+---
+
+#### Changed: Which configuration files are read
+
+**What changed:**
+- `config.yml` is read. Where `config.yaml` exists too, it overrides `config.yml`
+- A configuration file that exists and cannot be read, for example because of its permissions, stops nostui from starting, even beside one that can. It used to be skipped
+- `NOSTUI_CONFIG` and `NOSTUI_DATA` are treated as unset when they are blank. A blank one used to mean the working directory
+
+**Migration steps:**
+
+1. Check that a `config.yml` left in the configuration directory is one you want. `nostui --version` prints where that is
+2. If you relied on a blank variable, set it to `.` instead
 
 ---
 
@@ -169,11 +217,12 @@ On an arm64 or i686 Linux with an older glibc, build nostui from source.
 **What changed:**
 - The `privatekey` config field has been replaced by `key`
 - `key` also enables readonly mode by accepting an `npub...` public key, which `privatekey` does not support
-- `privatekey` still works as a fallback (it is used only when `key` is empty or fails to parse), so existing configs keep working for now. It may be removed in a future release
+- `privatekey` is deprecated. It keeps working throughout 0.2.x, with a warning in the log, and **will be removed in a later release**
+- When both are set, only `key` is used. A `key` that does not parse is an error, and does not fall back to `privatekey`
 
 **Migration steps:**
 
-Rename `privatekey` to `key` in your config file:
+Rename `privatekey` to `key` in your config file before it is removed:
 
 ```diff
 {
