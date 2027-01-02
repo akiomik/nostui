@@ -1,5 +1,8 @@
 //! What `tests/terminal.rs` stands on: nostui on a pseudo-terminal, and a relay with
-//! something on it.
+//! something on it. On Linux also a session bus, and a media player on it.
+
+#[cfg(target_os = "linux")]
+pub mod session_bus;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -76,11 +79,19 @@ pub struct Nostui {
 impl Nostui {
     /// Start the built binary with `config` as its `config.json`.
     pub fn start(config: &str) -> Result<Self> {
+        Self::start_with_env(config, &[])
+    }
+
+    /// [`Self::start`], with these added to its environment.
+    pub fn start_with_env(config: &str, env: &[(&str, &str)]) -> Result<Self> {
         // A directory per run, since the log is truncated at every start and the tests
         // in this binary run side by side.
         static RUN: AtomicUsize = AtomicUsize::new(0);
         let run = RUN.fetch_add(1, Ordering::Relaxed);
         let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("terminal-{run}"));
+        // The last run of the tests left its log here, and a wait for a line would find
+        // the old one until nostui gets as far as truncating it.
+        let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory)?;
         fs::write(directory.join("config.json"), config)?;
 
@@ -97,6 +108,9 @@ impl Nostui {
         command.env("NOSTUI_CONFIG", &directory);
         command.env("NOSTUI_DATA", &directory);
         command.env("RUST_LOG", "nostui=info");
+        for (name, value) in env {
+            command.env(name, value);
+        }
         let child = pty
             .slave
             .spawn_command(command)
@@ -236,8 +250,21 @@ impl Nostui {
         }
     }
 
+    /// Wait for a line only the log has. For a step on the way to what a test is about:
+    /// what nostui does is asserted on the screen.
+    #[cfg(target_os = "linux")]
+    pub fn wait_for_log(&self, text: &str) {
+        if !self.becomes(DEADLINE, &|_| self.log().contains(text)) {
+            self.fail(&format!("{text:?} in the log"));
+        }
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.directory.join("nostui.log")).unwrap_or_default()
+    }
+
     fn fail(&self, what: &str) -> ! {
-        let log = fs::read_to_string(self.directory.join("nostui.log")).unwrap_or_default();
+        let log = self.log();
         panic!(
             "waited {DEADLINE:?} for {what}\n--- screen\n{}\n--- log\n{log}",
             self.screen()
@@ -356,6 +383,15 @@ impl World {
 
     pub fn config_with_key(&self, key: &str) -> String {
         format!(r#"{{"key": "{key}", "relays": ["{}"]}}"#, self.url)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn config_with_music_status(&self) -> String {
+        let Ok(nsec) = self.me.secret_key().to_bech32();
+        format!(
+            r#"{{"key": "{nsec}", "relays": ["{}"], "nip-38": {{"enabled": true}}}}"#,
+            self.url
+        )
     }
 
     /// Put an event on the relay, dated `age` seconds ago.
