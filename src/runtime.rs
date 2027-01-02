@@ -1307,9 +1307,10 @@ mod tests {
         Ok(())
     }
 
-    /// Three presses in a row, which is what holding the key for a moment sends.
+    /// Three presses in a row, which is what holding the key for a moment sends, and also
+    /// somebody who wants three tabs gone.
     #[test]
-    fn a_held_key_goes_on_scrolling_and_closes_one_tab() -> Result<()> {
+    fn a_key_pressed_again_at_once_goes_on_scrolling_and_closing_tabs() -> Result<()> {
         let author = Keys::generate();
         let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
         let hold = |action, tab| -> Result<(Option<usize>, usize)> {
@@ -1327,7 +1328,7 @@ mod tests {
 
         // From the middle of five notes, so one step would leave it at 1.
         assert_eq!(hold(KeyAction::ScrollUp, 0)?, (Some(0), 3));
-        assert_eq!(hold(KeyAction::CloseCurrentTab, 2)?, (None, 2));
+        assert_eq!(hold(KeyAction::CloseCurrentTab, 2)?, (Some(2), 1));
 
         Ok(())
     }
@@ -1344,7 +1345,14 @@ mod tests {
             let _ = app.state.on_connection_ready(sender);
             app.config.keybindings.home.insert(key, action.clone());
 
-            for _ in 0..3 {
+            // The key in between ends the hold, so the last is refused only because the
+            // terminal calls it a repeat.
+            let other = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+            let repeat = KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..key
+            };
+            for key in [key, key, key, other, repeat] {
                 let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
             }
 
@@ -1358,22 +1366,6 @@ mod tests {
         }
 
         Ok(())
-    }
-
-    /// A terminal that says "repeat" is believed, without the press it repeats.
-    #[test]
-    fn a_reported_repeat_does_not_open_the_composer() {
-        let n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
-        let mut store = store_with_binding(n, KeyAction::NewTextNote);
-
-        store.send(AppMsg::System(SystemMsg::KeyInput(KeyEvent {
-            kind: KeyEventKind::Repeat,
-            ..n
-        })));
-
-        assert!(!store.state().state.editor.is_active());
-        assert!(!store.redraw_requested());
-        store.finish();
     }
 
     /// The source itself needs a media player, so what is checked is that it is asked

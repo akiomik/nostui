@@ -67,10 +67,11 @@ pub enum Action {
 impl Action {
     /// Whether holding the key goes on doing this.
     ///
-    /// What is published cannot be recalled, so it takes a press each. So does what would
-    /// run away from somebody who held the key a moment too long: closing tabs one after
-    /// another, or opening a tab and then acting on it. There is no wildcard, so that a
-    /// new action has to say which it is (#543).
+    /// What is published cannot be recalled, so it takes a press each. Everything else
+    /// goes on, closing tabs included: a held key cannot be told from one pressed twice
+    /// quickly, and ignoring somebody who closes two tabs in a row costs more than a tab
+    /// that can be opened again. There is no wildcard, so that a new action has to say
+    /// which it is (#543).
     pub fn repeats(&self) -> bool {
         match self {
             Self::ScrollUp
@@ -78,17 +79,15 @@ impl Action {
             | Self::ScrollToTop
             | Self::ScrollToBottom
             | Self::Unselect
-            | Self::PrevTab
-            | Self::NextTab
-            | Self::Quit => true,
-            Self::NewTextNote
+            | Self::NewTextNote
             | Self::ReplyTextNote
-            | Self::React
-            | Self::Repost
             | Self::OpenAuthorTimeline
             | Self::OpenMentionTimeline
             | Self::CloseCurrentTab
-            | Self::SubmitTextNote => false,
+            | Self::PrevTab
+            | Self::NextTab
+            | Self::Quit => true,
+            Self::React | Self::Repost | Self::SubmitTextNote => false,
         }
     }
 }
