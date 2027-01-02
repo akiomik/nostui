@@ -22,7 +22,7 @@ use nostui::Result;
 use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 /// Reached only by a failure, so generous: what it bounds is how long a broken build
 /// takes to say so.
@@ -471,11 +471,16 @@ impl World {
         let port = Url::from(self.url.clone())
             .port()
             .ok_or_else(|| color_eyre::eyre::eyre!("no port in {}", self.url))?;
+        // Again and again, since the listener and each connection hear it only while they
+        // wait for something. The port is free once the listener has.
         self.relay.shutdown();
-        while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            sleep(POLL).await;
-        }
-        // Again and again: a connection hears it only while it waits for a message.
+        timeout(DEADLINE, async {
+            while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                self.relay.shutdown();
+                sleep(POLL).await;
+            }
+        })
+        .await?;
         tokio::spawn(async move {
             for _ in 0..100 {
                 self.relay.shutdown();
