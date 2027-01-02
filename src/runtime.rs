@@ -173,6 +173,11 @@ impl<'a> Application for TearsApp<'a> {
 
         subs
     }
+
+    /// Nothing to report: `update` calls no reducer, and no command or subscription is
+    /// placed under a `Keyed` row or a `Slot` occupant. The day one is, it has to be
+    /// reported here; an empty body still compiles, and its work is never torn down.
+    fn instances(&self, _out: &mut Instances<'_>) {}
 }
 
 /// Map one terminal event to the message it should become.
@@ -221,7 +226,7 @@ impl<'a> TearsApp<'a> {
                 // behind it is not dequeued until that send resolves.
                 //
                 // What the send is not safe from is the exit itself. The quit applies
-                // synchronously on tears 0.11, so `run` can return while the worker — a
+                // synchronously since tears 0.11, so `run` can return while the worker — a
                 // detached task the runtime neither owns nor joins — is still publishing,
                 // and the tokio runtime is dropped moments later. The status bar says
                 // "Sending" at that point rather than claiming success, so the user is at
@@ -494,7 +499,7 @@ impl<'a> TearsApp<'a> {
     /// newly-seen event, so the ignored `Event` used to cost a full render per note for
     /// no visible change.
     ///
-    /// Every other arm returns a redrawing command, so on tears 0.11 each inbound relay
+    /// Every other arm returns a redrawing command, so since tears 0.11 each inbound relay
     /// notification that lands in its own pass still costs one render. With the frame rate
     /// gone there is no ceiling above that, and on a busy feed redraw frequency tracks
     /// relay throughput where 0.10.x clamped it to `--frame-rate`.

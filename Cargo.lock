@@ -3451,9 +3451,9 @@ dependencies = [
 
 [[package]]
 name = "tears"
-version = "0.11.1"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9e536881579fba63e0bc1ed0fcaf04c219d74e9629f8801b2652425a0498515"
+checksum = "08225968ab8b7cc5ba6dc46577e0117ff2226e871772e811cb87ca6d2ca38ca8"
 dependencies = [
  "color-eyre",
  "crossterm 0.29.0",
