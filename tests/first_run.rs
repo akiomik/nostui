@@ -7,10 +7,11 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use assert_cmd::Command;
+use nostr_sdk::prelude::Keys;
 use nostui::Result;
 use predicates::str::contains;
 
@@ -114,6 +115,45 @@ fn a_blank_directory_variable_means_the_platform_directory() -> Result<()> {
             "Data directory: {}",
             home.join(".local/share/nostui").display()
         )));
+
+    Ok(())
+}
+
+/// A file where the data directory should be, rather than one without permissions: that
+/// stops everybody, and permissions do not stop root.
+#[test]
+fn a_data_directory_that_cannot_be_written_is_named_after_any_missing_configuration() -> Result<()>
+{
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("first-run-unwritable");
+    fs::create_dir_all(&directory)?;
+    let data_dir = directory.join("a-file");
+    fs::write(&data_dir, "")?;
+    // Any valid key: nostui stops before it signs in with it.
+    fs::write(
+        directory.join("config.json"),
+        format!(
+            r#"{{"key": "{}"}}"#,
+            Keys::generate().secret_key().to_secret_hex()
+        ),
+    )?;
+    let nostui = |config_dir: &Path| -> Result<Command> {
+        let mut command = Command::cargo_bin("nostui")?;
+        command
+            .timeout(RUN_TIMEOUT)
+            .env("NOSTUI_CONFIG", config_dir)
+            .env("NOSTUI_DATA", &data_dir);
+        Ok(command)
+    };
+
+    nostui(&directory)?
+        .assert()
+        .failure()
+        .stderr(contains(data_dir.join("nostui.log").display().to_string()))
+        .stderr(contains("set NOSTUI_DATA"));
+    nostui(&config_dir())?
+        .assert()
+        .failure()
+        .stderr(contains("No configuration file found"));
 
     Ok(())
 }
