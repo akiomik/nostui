@@ -606,6 +606,7 @@ async fn a_relay_that_is_not_there_leaves_nostui_usable() -> Result<()> {
 
     let mut nostui = Nostui::start(&config)?;
     nostui.wait_for_text("No notes to display");
+    nostui.wait_for_text("not connected, retrying");
     nostui.draft("n", "still here")?;
     nostui.press(ESC)?;
     // Waited for, or the two would be read as one key: `Esc` is how `Alt` is spelled.
@@ -615,6 +616,58 @@ async fn a_relay_that_is_not_there_leaves_nostui_usable() -> Result<()> {
     nostui.press("q")?;
 
     assert!(nostui.wait_for_exit()?.success());
+
+    Ok(())
+}
+
+/// Takes until nostr-sdk tries the relay again, which is ten seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_relay_is_on_the_screen_until_it_is_back_and_what_was_missed_arrives() -> Result<()>
+{
+    let world = World::new().await?;
+    let me = world.me.clone();
+    world.note(&me, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+    nostui.wait_for("nothing to be wrong", |screen| !screen.contains("connect"));
+
+    let port = world.stop().await?;
+    nostui.wait_for_text("not connected, retrying");
+
+    // Whatever somebody does meanwhile, it stays.
+    nostui.select_newest()?;
+    nostui.draft("n", "a draft")?;
+    nostui.press(ESC)?;
+    nostui.wait_for("the composer to close", |screen| {
+        !screen.contains("a draft")
+    });
+    nostui.press("m")?;
+    nostui.wait_for("an empty tab, and why it is empty", |screen| {
+        screen.contains("No notes to display") && screen.contains("not connected, retrying")
+    });
+
+    let world = World::on_port(port, me).await?;
+    world
+        .mention(&Keys::generate(), "a mention from meanwhile", 5)
+        .await?;
+    nostui.wait_for("the mention, and nothing wrong", |screen| {
+        screen.contains("a mention from meanwhile") && !screen.contains("connected")
+    });
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn losing_one_relay_of_two_is_on_the_screen() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let other = World::new().await?;
+    let nostui = Nostui::start(&world.config_with_relay_of(&other))?;
+    nostui.wait_for_text("an earlier note");
+
+    other.stop().await?;
+
+    nostui.wait_for_text("1 of 2 relays connected");
 
     Ok(())
 }

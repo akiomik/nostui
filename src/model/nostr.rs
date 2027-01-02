@@ -2,10 +2,11 @@ use nostr_sdk::prelude::*;
 use std::collections::HashMap;
 
 use crate::domain::nostr::FeedKind;
-use crate::model::nostr_gateway::{NostrCommand, PublishId};
+use crate::model::nostr_gateway::{Connections, NostrCommand, PublishId};
 
 pub enum Message {
     ConnectionReady,
+    ConnectionsChanged(Connections),
     EventSubmitted {
         /// Where to report the outcome, or `None` for a send nobody is waiting on.
         id: Option<PublishId>,
@@ -46,6 +47,9 @@ pub struct Nostr {
     /// Set when the subscription emits a `Ready` message, cleared on shutdown.
     connected: bool,
 
+    /// The relays' state, once the worker has reported it.
+    connections: Option<Connections>,
+
     /// Track subscription IDs for each feed
     /// The home feed has 3 subscriptions (backward, forward, profile)
     /// Author feeds have 1 subscription
@@ -59,6 +63,10 @@ impl Nostr {
 
     pub fn is_ready(&self) -> bool {
         self.connected
+    }
+
+    pub fn connections(&self) -> Option<Connections> {
+        self.connections
     }
 
     pub fn is_subscribed(&self, feed: &FeedKind) -> bool {
@@ -80,6 +88,10 @@ impl Nostr {
         match message {
             Message::ConnectionReady => {
                 self.connected = true;
+                None
+            }
+            Message::ConnectionsChanged(connections) => {
+                self.connections = Some(connections);
                 None
             }
             Message::EventSubmitted { id, event_builder } => {

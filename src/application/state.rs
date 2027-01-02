@@ -13,7 +13,7 @@ use crate::{
     model::{
         editor::{Draft, Editor, Message as EditorMessage},
         nostr::{Message as NostrMessage, Nostr, NostrOutcome},
-        nostr_gateway::{CommandError, NostrCommand, PublishId},
+        nostr_gateway::{CommandError, Connections, NostrCommand, PublishId},
         status_bar::{Message, StatusBar},
         timeline::{
             tab::TimelineOutcome, text_note::TextNote, Message as TimelineMessage, Timeline,
@@ -680,13 +680,8 @@ impl<'a> AppState<'a> {
         self.next_publish_id = self.next_publish_id.wrapping_add(1);
         let message = message.into();
 
-        // Nothing expires this. A worker that dies without reaching its exit drain — a
-        // panic, an abort at quit — reports none of what it was holding, so every entry
-        // outstanding at that moment stays and reads "Sending" until something else
-        // writes the bar. Publishes issued *after* the death do settle themselves, since
-        // they find the channel closed; it is the ones already tracked that strand, and
-        // there can be several. Clearing them needs the application to notice the worker
-        // died, which it cannot do today: #519.
+        // Nothing expires this, and nothing has to: the worker answers for everything it was
+        // given, also when it stops, and a panic in it ends nostui with it.
         self.pending_publishes.insert(
             id,
             PendingPublish {
@@ -819,6 +814,14 @@ impl<'a> AppState<'a> {
         let _ = self.dispatch_nostr(outcome);
         self.set_status(tab_title, "loading...");
 
+        Command::none()
+    }
+
+    /// Record which relays are connected, for the screen to show for as long as it holds.
+    pub fn update_connections(&mut self, connections: Connections) -> Command<AppMsg> {
+        let _ = self
+            .nostr
+            .update(NostrMessage::ConnectionsChanged(connections));
         Command::none()
     }
 

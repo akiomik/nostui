@@ -76,6 +76,7 @@ impl Components {
         let status_bar_ctx = StatusBarViewContext {
             user_pubkey: state.user.current_user_pubkey(),
             user_profile: state.user.current_user(),
+            connections: state.nostr.connections(),
         };
         let status_bar = StatusBarWidget::new(state.status_bar.clone(), status_bar_ctx);
         frame.render_widget(status_bar, layout[2]);

@@ -50,6 +50,16 @@ pub enum NostrCommand {
     Shutdown,
 }
 
+/// How many of the relays are in which state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Connections {
+    /// Being connected to for the first time.
+    pub connecting: usize,
+    pub connected: usize,
+    /// Lost or never reached. One that is being tried again is still counted here.
+    pub down: usize,
+}
+
 /// Errors that can occur during command execution
 #[derive(Debug, Clone)]
 pub enum CommandError {
@@ -68,6 +78,8 @@ pub enum Message {
     Ready {
         sender: mpsc::UnboundedSender<NostrCommand>,
     },
+    /// A relay was reached or lost. Also sent once at the start
+    ConnectionsChanged(Connections),
     /// A notification from the relay pool
     Notification(Box<ClientNotification>),
     /// An error occurred during command execution

@@ -14,6 +14,12 @@ such a decision, or changes one, updates this file.
   deprecation names the release that removes it.
 - **Bug fixes come out early,** and not mixed with breaking changes.
 
+## What the screen says
+
+- **What goes on being wrong is on the screen for as long as it is,** whatever
+  somebody does meanwhile. Only what happened once is a message that the next one may
+  replace.
+
 ## Publishing
 
 - **A note gets one reaction and one repost from nostui,** and another only if the

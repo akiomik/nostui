@@ -528,6 +528,9 @@ impl<'a> TearsApp<'a> {
     ) -> Command<AppMsg> {
         match msg {
             NostrSubscriptionMessage::Ready { sender } => self.state.on_connection_ready(sender),
+            NostrSubscriptionMessage::ConnectionsChanged(connections) => {
+                self.state.update_connections(connections)
+            }
             NostrSubscriptionMessage::SubscriptionCreated {
                 feed,
                 subscription_id,

@@ -11,7 +11,7 @@ use futures::{
 };
 use nostr_sdk::prelude::*;
 use tears::SubscriptionSource;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{broadcast::error::RecvError, mpsc, RwLock};
 use tokio::time::{sleep_until, Instant};
 
 use crate::domain::nostr::feed_filter::{
@@ -19,7 +19,7 @@ use crate::domain::nostr::feed_filter::{
     user_feed_filters, user_load_more_filter, with_own_pubkey,
 };
 use crate::domain::nostr::FeedKind;
-use crate::model::nostr_gateway::{CommandError, Message, NostrCommand, PublishId};
+use crate::model::nostr_gateway::{CommandError, Connections, Message, NostrCommand, PublishId};
 
 /// How long the relays are given to answer with the contact list before the home feed is
 /// started without it.
@@ -87,6 +87,107 @@ impl ContactListSearch {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// The first attempt to connect has not ended yet.
+    Connecting,
+    Connected,
+    Down,
+}
+
+/// What is known of the connection to each relay.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Links(HashMap<RelayUrl, Link>);
+
+impl Links {
+    fn observe(&mut self, url: RelayUrl, status: RelayStatus) {
+        match status {
+            RelayStatus::Connected => {
+                self.0.insert(url, Link::Connected);
+            }
+            // One that is being tried again is still down: otherwise the screen would say
+            // that things are looking up at every attempt.
+            RelayStatus::Initialized | RelayStatus::Pending | RelayStatus::Connecting => {
+                self.0.entry(url).or_insert(Link::Connecting);
+            }
+            RelayStatus::Disconnected
+            | RelayStatus::Terminated
+            | RelayStatus::Banned
+            | RelayStatus::Sleeping
+            | RelayStatus::Shutdown => {
+                self.0.insert(url, Link::Down);
+            }
+        }
+    }
+
+    fn count(&self) -> Connections {
+        let of = |link| self.0.values().filter(|held| **held == link).count();
+
+        Connections {
+            connecting: of(Link::Connecting),
+            connected: of(Link::Connected),
+            down: of(Link::Down),
+        }
+    }
+}
+
+/// The subscriptions nostui wants to have, whichever relays are there to have them.
+///
+/// nostr-sdk subscribes again on a relay that comes back, but only to what that relay was
+/// subscribed to: asked while a relay is down, it drops the request for that relay and
+/// keeps no trace of it. A tab opened then would stay empty (#518).
+#[derive(Debug)]
+struct Subscriptions {
+    client: Client,
+    wanted: HashMap<SubscriptionId, Filter>,
+}
+
+impl Subscriptions {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            wanted: HashMap::new(),
+        }
+    }
+
+    /// Subscribe on every relay that is there now, and on the others once they are.
+    async fn add(&mut self, filter: Filter) -> SubscriptionId {
+        let id = SubscriptionId::generate();
+        self.wanted.insert(id.clone(), filter.clone());
+        match self.client.subscribe(filter).with_id(id.clone()).await {
+            Ok(output) => {
+                for (url, error) in output.failed {
+                    log::info!("Subscribing on {url} later: {error}");
+                }
+            }
+            Err(e) => log::error!("Failed to subscribe: {e}"),
+        }
+
+        id
+    }
+
+    async fn remove(&mut self, id: &SubscriptionId) {
+        self.wanted.remove(id);
+        match self.client.unsubscribe(id).await {
+            Ok(_) => log::info!("Unsubscribed from {id:?}"),
+            Err(e) => log::warn!("Failed to unsubscribe from {id:?}: {e}"),
+        }
+    }
+
+    /// Subscribe to what a relay that has just been reached is missing.
+    async fn complete(&self, relay: &Relay) {
+        let held = relay.subscriptions().await;
+        for (id, filter) in &self.wanted {
+            if held.contains_key(id) {
+                continue;
+            }
+            if let Err(e) = relay.subscribe(filter.clone()).with_id(id.clone()).await {
+                log::warn!("Failed to subscribe on {}: {e}", relay.url());
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NostrEvents {
     client: Arc<Client>,
@@ -127,7 +228,7 @@ impl NostrEvents {
 
     /// Subscribe to the home feed of these accounts and the user's own.
     async fn start_home_feed(
-        client: &Client,
+        subscriptions: &mut Subscriptions,
         pubkey: PublicKey,
         followings: Vec<PublicKey>,
         contact_list_cache: &RwLock<Option<Vec<PublicKey>>>,
@@ -140,28 +241,44 @@ impl NostrEvents {
         // Cached for loading older notes.
         *contact_list_cache.write().await = Some(authors.clone());
 
-        let [feed_backward_filter, feed_forward_filter, profile_filter] =
-            home_feed_filters(authors, Timestamp::now());
+        let filters = home_feed_filters(authors, Timestamp::now());
+        Self::subscribe(subscriptions, &FeedKind::Home, filters, msg_tx).await;
+    }
 
-        // Subscribe to both feed and profile data concurrently
-        let result = tokio::try_join!(
-            client.subscribe(feed_backward_filter),
-            client.subscribe(feed_forward_filter),
-            client.subscribe(profile_filter)
-        );
-
-        match result {
-            Ok((backward, forward, profile)) => {
-                // Send SubscriptionCreated messages for NostrState to track
-                for subscription_id in [backward.value, forward.value, profile.value] {
-                    let _ = msg_tx.send(Message::SubscriptionCreated {
-                        feed: FeedKind::Home,
-                        subscription_id,
-                    });
-                }
-            }
-            Err(e) => log::error!("Failed to subscribe to the home feed: {e}"),
+    /// Subscribe to these for a feed, and tell the application which ones they are.
+    async fn subscribe(
+        subscriptions: &mut Subscriptions,
+        feed: &FeedKind,
+        filters: impl IntoIterator<Item = Filter>,
+        msg_tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        for filter in filters {
+            let subscription_id = subscriptions.add(filter).await;
+            let _ = msg_tx.send(Message::SubscriptionCreated {
+                feed: feed.clone(),
+                subscription_id,
+            });
         }
+    }
+
+    /// Look at every relay, subscribe to what the connected ones are missing, and report
+    /// how many there are.
+    async fn survey(
+        client: &Client,
+        links: &mut Links,
+        subscriptions: &Subscriptions,
+        msg_tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        let relays = client.relays().await;
+        links.0.retain(|url, _| relays.contains_key(url));
+        for (url, relay) in relays {
+            let status = relay.status();
+            links.observe(url, status);
+            if status.is_connected() {
+                subscriptions.complete(&relay).await;
+            }
+        }
+        let _ = msg_tx.send(Message::ConnectionsChanged(links.count()));
     }
 
     /// Decide whether a completed `send_event` actually reached a relay.
@@ -331,6 +448,7 @@ impl NostrEvents {
     async fn handle_command(
         cmd: NostrCommand,
         client: &Client,
+        subscriptions: &mut Subscriptions,
         pubkey: PublicKey,
         contact_list_cache: Arc<RwLock<Option<Vec<PublicKey>>>>,
         msg_tx: &mpsc::UnboundedSender<Message>,
@@ -382,89 +500,27 @@ impl NostrEvents {
                     FeedKind::Author(pubkey) => user_load_more_filter(*pubkey, since),
                 };
 
-                match client.subscribe(filter).await {
-                    Ok(sub_id) => {
-                        // Send SubscriptionCreated to track this load-more subscription
-                        let _ = msg_tx.send(Message::SubscriptionCreated {
-                            feed,
-                            subscription_id: sub_id.value,
-                        });
-                    }
-                    Err(e) => {
-                        log::error!("Failed to load more events: {e}");
-                    }
-                }
+                Self::subscribe(subscriptions, &feed, [filter], msg_tx).await;
             }
             NostrCommand::Subscribe { feed } => {
-                match &feed {
+                // Both backward (historical) and forward (real-time) events
+                let filters = match &feed {
                     FeedKind::Home => {
                         log::warn!("Home feed should be initialized, not subscribed via command");
+                        return;
                     }
-                    FeedKind::Mention => {
-                        let [backward_filter, forward_filter] =
-                            mention_feed_filters(pubkey, Timestamp::now());
-
-                        let result = tokio::try_join!(
-                            client.subscribe(backward_filter),
-                            client.subscribe(forward_filter)
-                        );
-
-                        match result {
-                            Ok((sub_id1, sub_id2)) => {
-                                let _ = msg_tx.send(Message::SubscriptionCreated {
-                                    feed: feed.clone(),
-                                    subscription_id: sub_id1.value,
-                                });
-                                let _ = msg_tx.send(Message::SubscriptionCreated {
-                                    feed,
-                                    subscription_id: sub_id2.value,
-                                });
-                            }
-                            Err(e) => {
-                                log::error!("Failed to subscribe to mention feed: {e}");
-                            }
-                        }
-                    }
-                    FeedKind::Author(pubkey) => {
-                        // Subscribe to both backward (historical) and forward (real-time) events
-                        let [backward_filter, forward_filter] =
-                            user_feed_filters(*pubkey, Timestamp::now());
-
-                        // Subscribe to both filters concurrently
-                        let result = tokio::try_join!(
-                            client.subscribe(backward_filter),
-                            client.subscribe(forward_filter)
-                        );
-
-                        match result {
-                            Ok((sub_id1, sub_id2)) => {
-                                // Send SubscriptionCreated messages for both subscriptions
-                                let _ = msg_tx.send(Message::SubscriptionCreated {
-                                    feed: feed.clone(),
-                                    subscription_id: sub_id1.value,
-                                });
-                                let _ = msg_tx.send(Message::SubscriptionCreated {
-                                    feed,
-                                    subscription_id: sub_id2.value,
-                                });
-                            }
-                            Err(e) => {
-                                log::error!("Failed to subscribe to author feed: {e}");
-                            }
-                        }
-                    }
-                }
+                    FeedKind::Mention => mention_feed_filters(pubkey, Timestamp::now()),
+                    FeedKind::Author(pubkey) => user_feed_filters(*pubkey, Timestamp::now()),
+                };
+                Self::subscribe(subscriptions, &feed, filters, msg_tx).await;
             }
             NostrCommand::Unsubscribe { subscription_ids } => {
                 log::info!(
                     "Unsubscribing from {} subscriptions",
                     subscription_ids.len()
                 );
-                for sub_id in subscription_ids {
-                    match client.unsubscribe(&sub_id).await {
-                        Ok(_) => log::info!("Unsubscribed from {sub_id:?}"),
-                        Err(e) => log::warn!("Failed to unsubscribe from {sub_id:?}: {e}"),
-                    }
+                for id in subscription_ids {
+                    subscriptions.remove(&id).await;
                 }
             }
             NostrCommand::Shutdown => {
@@ -484,21 +540,23 @@ impl NostrEvents {
     ) {
         // Before subscribing to anything, or the first answers would be missed.
         let mut notifications = client.notifications();
+        let mut statuses = client.monitor().map(Monitor::subscribe);
 
-        let subscription_id = SubscriptionId::generate();
-        let mut search = Some(ContactListSearch {
-            subscription_id: subscription_id.clone(),
-            pubkey,
-            unanswered: client.relays().await.into_keys().collect(),
-            latest: None,
-        });
+        let mut links = Links::default();
+        let mut subscriptions = Subscriptions::new(client.clone());
+        Self::survey(&client, &mut links, &subscriptions, &msg_tx).await;
+
         let filter = Filter::new()
             .author(pubkey)
             .kind(Kind::ContactList)
             .limit(1);
-        if let Err(e) = client.subscribe(filter).with_id(subscription_id).await {
-            log::error!("Failed to ask for the contact list: {e}");
-        }
+        let subscription_id = subscriptions.add(filter).await;
+        let mut search = Some(ContactListSearch {
+            subscription_id,
+            pubkey,
+            unanswered: client.relays().await.into_keys().collect(),
+            latest: None,
+        });
         // When to stop waiting for more answers. `None` once the home feed has started
         // without a list, until one arrives.
         let mut deadline = Some(Instant::now() + CONTACT_LIST_TIMEOUT);
@@ -525,15 +583,44 @@ impl NostrEvents {
                     if started {
                         let _ = msg_tx.send(Message::HomeFeedRestarted);
                     }
-                    Self::start_home_feed(&client, pubkey, followings.unwrap_or_default(), &contact_list_cache, &msg_tx).await;
+                    Self::start_home_feed(&mut subscriptions, pubkey, followings.unwrap_or_default(), &contact_list_cache, &msg_tx).await;
 
                     if missing {
                         let _ = msg_tx.send(Message::ContactListMissing);
                         started = true;
                         deadline = None;
                         search = Some(found);
-                    } else if let Err(e) = client.unsubscribe(&found.subscription_id).await {
-                        log::warn!("Failed to end the search for the contact list: {e}");
+                    } else {
+                        subscriptions.remove(&found.subscription_id).await;
+                    }
+                }
+                // A relay was reached or lost
+                change = async {
+                    match statuses.as_mut() {
+                        Some(statuses) => statuses.recv().await,
+                        None => pending().await,
+                    }
+                } => {
+                    let before = links.count();
+                    match change {
+                        Ok(MonitorNotification::StatusChanged { relay_url, status }) => {
+                            links.observe(relay_url.clone(), status);
+                            if status.is_connected() {
+                                if let Ok(Some(relay)) = client.relay(&relay_url).await {
+                                    subscriptions.complete(&relay).await;
+                                }
+                            }
+                            let now = links.count();
+                            if now != before {
+                                log::info!("{relay_url} is {status}: {now:?}");
+                                let _ = msg_tx.send(Message::ConnectionsChanged(now));
+                            }
+                        }
+                        // Some were missed, so what they said is looked up instead
+                        Err(RecvError::Lagged(_)) => {
+                            Self::survey(&client, &mut links, &subscriptions, &msg_tx).await;
+                        }
+                        Err(RecvError::Closed) => statuses = None,
                     }
                 }
                 // Handle incoming notifications from relays
@@ -570,7 +657,7 @@ impl NostrEvents {
                         }
                         Some(NostrCommand::Shutdown) => break true,
                         Some(cmd) => {
-                            Self::handle_command(cmd, &client, pubkey, Arc::clone(&contact_list_cache), &msg_tx).await;
+                            Self::handle_command(cmd, &client, &mut subscriptions, pubkey, Arc::clone(&contact_list_cache), &msg_tx).await;
                         }
                         None => {
                             // Command channel closed, exit loop
@@ -900,6 +987,37 @@ mod tests {
             None
         );
         assert_eq!(search.unanswered, HashSet::new());
+    }
+
+    #[test]
+    fn a_relay_being_tried_again_is_still_down() {
+        let url = || relay_url("wss://relay.example.com");
+        let down = Connections {
+            down: 1,
+            ..Connections::default()
+        };
+        let connected = Connections {
+            connected: 1,
+            ..Connections::default()
+        };
+        let connecting = Connections {
+            connecting: 1,
+            ..Connections::default()
+        };
+        let mut links = Links::default();
+
+        for (status, expected) in [
+            (RelayStatus::Pending, connecting),
+            (RelayStatus::Connecting, connecting),
+            (RelayStatus::Disconnected, down),
+            (RelayStatus::Connecting, down),
+            (RelayStatus::Connected, connected),
+            (RelayStatus::Disconnected, down),
+            (RelayStatus::Connecting, down),
+        ] {
+            links.observe(url(), status);
+            assert_eq!(links.count(), expected, "after {status}");
+        }
     }
 
     #[tokio::test]
