@@ -1,5 +1,4 @@
 pub mod keybindings;
-pub mod styles;
 
 use std::fs;
 use std::io;

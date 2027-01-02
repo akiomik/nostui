@@ -177,8 +177,8 @@ vocabulary, and orchestrates effects. Key modules/types:
   `EditorMsg`, `NostrMsg`). The message contract for the whole app.
 - `application::config` — `Config` (loaded from files), the `Identity` nostui runs as,
   and the UI config value types `keybindings` (`KeyBindings`, `Action`), consumed by
-  `runtime` for input resolution. `styles` (`Styles`) is not wired up: a configuration's
-  `styles` is ignored with a warning, and `presentation` hardcodes its `ratatui` styles.
+  `runtime` for input resolution. A configuration's `styles` is ignored with a warning,
+  and `presentation` hardcodes its `ratatui` styles.
 
 ### `infrastructure` — I/O adapters
 
