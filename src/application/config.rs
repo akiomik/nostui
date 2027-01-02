@@ -239,10 +239,10 @@ impl Config {
             Some(value) => keybindings::UserKeyBindings::read(value, &mut warnings)?,
             None => keybindings::UserKeyBindings::default(),
         };
-        // v0.1.1 accepted `styles` and drew nothing with it. The name stays ignored for
-        // good, so that one left over can never stop nostui; theming needs another name.
+        // v0.1.1 accepted `styles` and drew nothing with it. This warning is to be
+        // removed in 0.3.0, which leaves the name ignored like any other unknown one.
         if values.contains_key("styles") {
-            warnings.push("`styles` has no effect and is ignored".to_owned());
+            warnings.push("`styles` has no effect and is ignored. Delete it: nostui stops mentioning it in 0.3.0".to_owned());
         }
 
         Ok((

@@ -74,6 +74,7 @@ Bind a single key instead:
 
 **What changed:**
 - `styles` is ignored, whatever it holds, and a warning in the log says so. No version of nostui has drawn anything with it
+- From 0.3.0 the warning goes away too, and `styles` is treated like any other name nostui does not know
 
 **Migration steps:**
 
