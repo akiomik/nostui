@@ -249,6 +249,14 @@ impl<'a> TearsApp<'a> {
     }
 
     /// Handle key input based on current editor state
+    ///
+    /// What a key does is applied here, in the update that received it, and not sent on
+    /// as a message of its own. Each message a command carries is produced by a run of
+    /// its own, and nothing orders one run against another: keys that arrived together —
+    /// a paste, or typing while nostui was busy — reached the draft in whatever order
+    /// their runs finished. And the key that opens the composer had not opened it by the
+    /// time the next one was resolved, so the text behind it was read as key bindings,
+    /// where `q` quits and `f` publishes a reaction.
     fn handle_key_input(&mut self, key: KeyEvent) -> Command<AppMsg> {
         // Note: Ctrl+C is now handled by signal subscription, not as keyboard input
         // This ensures it works reliably across different terminal emulators and
@@ -294,7 +302,7 @@ impl<'a> TearsApp<'a> {
         // Fallback: handle special keys not in config
         match key.code {
             // Escape key - unselect/cancel (delegates to TimelineMsg::Deselect)
-            KeyCode::Esc => Command::message(AppMsg::Timeline(TimelineMsg::Deselect)).into(),
+            KeyCode::Esc => self.update(AppMsg::Timeline(TimelineMsg::Deselect)),
             // A key bound to nothing changes nothing, so it should not cost a render —
             // and with no tick left to repaint anyway, holding one would otherwise be a
             // render per repeat for no reason (#536).
@@ -309,15 +317,13 @@ impl<'a> TearsApp<'a> {
         // not a quit command. Only hardcoded special keys are processed.
         match (key.code, key.modifiers) {
             // Escape: cancel composing
-            (KeyCode::Esc, _) => {
-                Command::message(AppMsg::Editor(EditorMsg::CancelComposing)).into()
-            }
+            (KeyCode::Esc, _) => self.update(AppMsg::Editor(EditorMsg::CancelComposing)),
             // Ctrl+P: submit note (hardcoded for safety)
             (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                Command::message(AppMsg::Editor(EditorMsg::SubmitNote)).into()
+                self.update(AppMsg::Editor(EditorMsg::SubmitNote))
             }
             // All other keys are passed to textarea for input
-            _ => Command::message(AppMsg::Editor(EditorMsg::ProcessTextAreaInput(key))).into(),
+            _ => self.update(AppMsg::Editor(EditorMsg::ProcessTextAreaInput(key))),
         }
     }
 
@@ -325,52 +331,40 @@ impl<'a> TearsApp<'a> {
     fn handle_action(&mut self, action: KeyAction) -> Command<AppMsg> {
         match action {
             // Navigation
-            KeyAction::ScrollUp => Command::message(AppMsg::Timeline(TimelineMsg::ScrollUp)).into(),
-            KeyAction::ScrollDown => {
-                Command::message(AppMsg::Timeline(TimelineMsg::ScrollDown)).into()
-            }
+            KeyAction::ScrollUp => self.update(AppMsg::Timeline(TimelineMsg::ScrollUp)),
+            KeyAction::ScrollDown => self.update(AppMsg::Timeline(TimelineMsg::ScrollDown)),
             KeyAction::ScrollToTop => {
                 // Delegate to TimelineMsg::SelectFirst
-                Command::message(AppMsg::Timeline(TimelineMsg::SelectFirst)).into()
+                self.update(AppMsg::Timeline(TimelineMsg::SelectFirst))
             }
             KeyAction::ScrollToBottom => {
                 // Delegate to TimelineMsg::SelectLast
-                Command::message(AppMsg::Timeline(TimelineMsg::SelectLast)).into()
+                self.update(AppMsg::Timeline(TimelineMsg::SelectLast))
             }
             KeyAction::Unselect => {
                 // Delegate to TimelineMsg::Deselect to keep logic centralized
-                Command::message(AppMsg::Timeline(TimelineMsg::Deselect)).into()
+                self.update(AppMsg::Timeline(TimelineMsg::Deselect))
             }
 
             // Compose/interactions
-            KeyAction::NewTextNote => {
-                Command::message(AppMsg::Editor(EditorMsg::StartComposing)).into()
-            }
-            KeyAction::ReplyTextNote => {
-                Command::message(AppMsg::Editor(EditorMsg::StartReply)).into()
-            }
-            KeyAction::React => {
-                Command::message(AppMsg::Timeline(TimelineMsg::ReactToSelected)).into()
-            }
-            KeyAction::Repost => {
-                Command::message(AppMsg::Timeline(TimelineMsg::RepostSelected)).into()
-            }
+            KeyAction::NewTextNote => self.update(AppMsg::Editor(EditorMsg::StartComposing)),
+            KeyAction::ReplyTextNote => self.update(AppMsg::Editor(EditorMsg::StartReply)),
+            KeyAction::React => self.update(AppMsg::Timeline(TimelineMsg::ReactToSelected)),
+            KeyAction::Repost => self.update(AppMsg::Timeline(TimelineMsg::RepostSelected)),
 
             // Tab management
             KeyAction::OpenAuthorTimeline => {
-                Command::message(AppMsg::Timeline(TimelineMsg::OpenAuthorTimeline)).into()
+                self.update(AppMsg::Timeline(TimelineMsg::OpenAuthorTimeline))
             }
-            KeyAction::OpenMentionTab => {
-                Command::message(AppMsg::Timeline(TimelineMsg::OpenMentionTab)).into()
-            }
+            KeyAction::OpenMentionTab => self.update(AppMsg::Timeline(TimelineMsg::OpenMentionTab)),
             KeyAction::CloseCurrentTab => {
-                Command::message(AppMsg::Timeline(TimelineMsg::CloseCurrentTab)).into()
+                self.update(AppMsg::Timeline(TimelineMsg::CloseCurrentTab))
             }
-            KeyAction::PrevTab => Command::message(AppMsg::Timeline(TimelineMsg::PrevTab)).into(),
-            KeyAction::NextTab => Command::message(AppMsg::Timeline(TimelineMsg::NextTab)).into(),
+            KeyAction::PrevTab => self.update(AppMsg::Timeline(TimelineMsg::PrevTab)),
+            KeyAction::NextTab => self.update(AppMsg::Timeline(TimelineMsg::NextTab)),
 
             // System
-            KeyAction::Quit => Command::message(AppMsg::System(SystemMsg::Quit)).into(),
+            KeyAction::Quit => self.update(AppMsg::System(SystemMsg::Quit)),
             KeyAction::SubmitTextNote => {
                 // Only valid in composing mode, handled separately. Declining the redraw
                 // for the same reason the unbound fallback does: this changes nothing,
@@ -565,6 +559,7 @@ mod tests {
     use std::borrow::Cow;
     use std::time::Duration;
 
+    use color_eyre::eyre::Result;
     use nostr_sdk::prelude::Event as NostrEvent;
     use nowhear::Track;
     use tears::testing::TestStore;
@@ -856,12 +851,8 @@ mod tests {
         let q_key = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
         let _cmd = app.handle_key_input(q_key);
 
-        // Should produce ProcessTextAreaInput command
-        // The application should still be in composing mode
+        // The application should still be in composing mode, with the 'q' in the draft
         assert!(app.state.editor.is_active());
-
-        // The textarea should contain 'q' after processing
-        let _ = app.update(AppMsg::Editor(EditorMsg::ProcessTextAreaInput(q_key)));
         assert_eq!(app.state.editor.get_content(), "q");
     }
 
@@ -1039,7 +1030,7 @@ mod tests {
     fn a_decorated_key_reaches_its_binding() {
         let mut store = store_with_binding(
             KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            KeyAction::ScrollDown,
+            KeyAction::NewTextNote,
         );
 
         // A held key on a keyboard with the numpad lit: both decorated fields at once.
@@ -1052,8 +1043,168 @@ mod tests {
             ),
         )));
 
-        store.receive_matching(|msg| matches!(msg, AppMsg::Timeline(TimelineMsg::ScrollDown)));
+        assert!(store.state().state.editor.is_active());
         store.finish();
+    }
+
+    /// Keys that arrive together are all sent before anything a command produced comes
+    /// back, which is what sending them in a row does here. `finish` is the other half:
+    /// it fails if any of them left a message behind to be applied later.
+    #[test]
+    fn keys_that_arrive_together_are_applied_in_the_order_they_were_pressed() {
+        let mut store = store_with_binding(
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+            KeyAction::NewTextNote,
+        );
+
+        for c in "nnostr".chars() {
+            store.send(AppMsg::System(SystemMsg::KeyInput(KeyEvent::new(
+                KeyCode::Char(c),
+                KeyModifiers::NONE,
+            ))));
+        }
+
+        assert_eq!(store.state().state.editor.get_content(), "nostr");
+        store.finish();
+    }
+
+    /// What the screen is made of, as far as an action can change it.
+    #[derive(Debug, PartialEq)]
+    struct Shown {
+        tab: FeedKind,
+        tabs: usize,
+        selected: Option<usize>,
+        composing: bool,
+        status: Option<String>,
+    }
+
+    /// Five notes at home with the middle one selected, and two more tabs to go to, so
+    /// that no two actions come out the same.
+    fn app_in_the_middle_of_everything(author: &Keys) -> Result<TearsApp<'static>> {
+        let mut app = create_test_app();
+        for age in 0..5 {
+            let note = EventBuilder::new(Kind::TextNote, "test note")
+                .custom_created_at(Timestamp::from(1_000 - age))
+                .finalize(author)?;
+            let _ = app.state.process_nostr_event_for_tab(note, &FeedKind::Home);
+        }
+        let _ = app.state.open_mention_tab();
+        let _ = app
+            .state
+            .open_author_timeline(Keys::generate().public_key());
+        let _ = app.state.select_tab(0);
+        let _ = app.state.select_note(2);
+        let _ = app.state.clear_status_message();
+
+        Ok(app)
+    }
+
+    /// Every action, through the key bound to it. There is no worker here, so a publish
+    /// is refused, and the name it is refused under says which one it was.
+    #[test]
+    fn every_action_does_what_it_is_named_for() -> Result<()> {
+        let author = Keys::generate();
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        let shown = |app: &TearsApp<'static>| Shown {
+            tab: app.state.timeline.active_tab().feed().clone(),
+            tabs: app.state.timeline.tabs().len(),
+            selected: app.state.timeline.selected_index(),
+            composing: app.state.editor.is_active(),
+            status: app.state.status_bar.message().map(str::to_owned),
+        };
+        let after = |action| -> Result<Shown> {
+            let mut app = app_in_the_middle_of_everything(&author)?;
+            app.config.keybindings.home.insert(vec![key], action);
+            let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
+            Ok(shown(&app))
+        };
+        let before = || Shown {
+            tab: FeedKind::Home,
+            tabs: 3,
+            selected: Some(2),
+            composing: false,
+            status: None,
+        };
+        assert_eq!(shown(&app_in_the_middle_of_everything(&author)?), before());
+
+        for (action, selected) in [
+            (KeyAction::ScrollUp, Some(1)),
+            (KeyAction::ScrollDown, Some(3)),
+            (KeyAction::ScrollToTop, Some(0)),
+            (KeyAction::ScrollToBottom, Some(4)),
+            (KeyAction::Unselect, None),
+        ] {
+            let expected = Shown {
+                selected,
+                ..before()
+            };
+            assert_eq!(after(action.clone())?, expected, "{action:?}");
+        }
+
+        for action in [KeyAction::NewTextNote, KeyAction::ReplyTextNote] {
+            let expected = Shown {
+                composing: true,
+                ..before()
+            };
+            assert_eq!(after(action.clone())?, expected, "{action:?}");
+        }
+
+        for (action, subject) in [
+            (KeyAction::React, "[ERR: Reaction]"),
+            (KeyAction::Repost, "[ERR: Repost]"),
+        ] {
+            let status = after(action)?.status.unwrap_or_default();
+            assert!(status.starts_with(subject), "{status}");
+        }
+
+        for (action, tab, tabs) in [
+            (KeyAction::NextTab, FeedKind::Mention, 3),
+            (KeyAction::OpenMentionTab, FeedKind::Mention, 3),
+            (
+                KeyAction::OpenAuthorTimeline,
+                FeedKind::Author(author.public_key()),
+                4,
+            ),
+        ] {
+            let after = after(action.clone())?;
+            assert_eq!((after.tab, after.tabs), (tab, tabs), "{action:?}");
+        }
+        // Nothing is before home and it cannot be closed, so these two start from the last
+        // tab. Both end on the one beside it, and only one leaves it there to return to.
+        for (action, tabs) in [(KeyAction::PrevTab, 3), (KeyAction::CloseCurrentTab, 2)] {
+            let mut app = app_in_the_middle_of_everything(&author)?;
+            let _ = app.state.select_tab(2);
+            app.config
+                .keybindings
+                .home
+                .insert(vec![key], action.clone());
+            let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
+            let after = shown(&app);
+            assert_eq!(
+                (after.tab, after.tabs),
+                (FeedKind::Mention, tabs),
+                "{action:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// The source itself needs a media player, so what is checked is that it is asked
+    /// for, and only when the setting says so.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_media_source_runs_only_when_nip_38_is_enabled() {
+        let declared = |enabled| {
+            let mut flags = create_test_flags();
+            flags.config.nip38.enabled = enabled;
+            let store = TestStore::<TearsApp<'static>>::new(flags);
+            let declared = store.subscription_ids().len();
+            store.finish();
+            declared
+        };
+
+        assert_eq!(declared(true), declared(false) + 1);
     }
 
     /// `SubmitTextNote` is a no-op outside the composer, and `Ctrl+P` is bound to it in
@@ -1069,9 +1220,9 @@ mod tests {
     fn a_bound_key_that_does_nothing_does_not_redraw() {
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
 
-        let mut resolves = store_with_binding(ctrl_p, KeyAction::ScrollDown);
+        let mut resolves = store_with_binding(ctrl_p, KeyAction::NewTextNote);
         resolves.send(AppMsg::System(SystemMsg::KeyInput(ctrl_p)));
-        resolves.receive_matching(|msg| matches!(msg, AppMsg::Timeline(TimelineMsg::ScrollDown)));
+        assert!(resolves.state().state.editor.is_active());
         resolves.finish();
 
         let mut store = store_with_binding(ctrl_p, KeyAction::SubmitTextNote);
