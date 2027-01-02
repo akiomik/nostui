@@ -80,7 +80,7 @@ use it, add `$schema` with the version of nostui you have:
 
 ```json
 {
-    "$schema": "https://raw.githubusercontent.com/akiomik/nostui/v0.2.0/.config/config.schema.json",
+    "$schema": "https://raw.githubusercontent.com/akiomik/nostui/v0.2.1/.config/config.schema.json",
     "key": "nsec1..."
 }
 ```
