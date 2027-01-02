@@ -27,7 +27,7 @@ const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 /// What the media players on this machine are doing.
 ///
 /// The stream looks after its own source. One that cannot be opened, or that ends, is
-/// opened again after a growing delay, and given up on after [`RETRY_DELAYS`]. The only
+/// opened again after a growing delay, and given up on after `RETRY_DELAYS`. The only
 /// `Err` it yields says that it has given up and why; the failures before that are
 /// logged.
 ///

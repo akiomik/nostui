@@ -44,7 +44,7 @@ pub struct Nip38Config {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Config {
-    /// Read separately, by [`keybindings::UserKeyBindings`]: its errors name the binding
+    /// Read separately, by `keybindings::UserKeyBindings`: its errors name the binding
     /// and the file, and what it ignores has to reach the log.
     #[serde(skip)]
     pub keybindings: keybindings::KeyBindings,

@@ -149,7 +149,8 @@ $ just test
 `cargo fmt --all --check`, where a reformat left uncommitted fails. `just lint`
 needs [typos](https://github.com/crate-ci/typos) on PATH. Both CI jobs that run
 tests set `TZ=Asia/Tokyo` and the justfile does not, so an assertion that reads
-local time can pass here and fail there.
+local time can pass here and fail there. CI also runs Clippy on macOS and Windows,
+in the jobs that test there: `just lint` sees only the code your platform compiles.
 
 Two CI jobs are outside all three. `Docs` builds the documentation with warnings
 denied, which `just doc` alone does not:
