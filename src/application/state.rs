@@ -945,14 +945,14 @@ impl<'a> AppState<'a> {
         Command::none()
     }
 
-    /// Switch to the next tab (wraps around).
+    /// Switch to the next tab, if there is one.
     pub fn next_tab(&mut self) -> Command<AppMsg> {
         let _ = self.timeline.update(TimelineMessage::NextTabSelected);
         log::debug!("Switched to next tab: {}", self.timeline.active_tab_index());
         Command::none()
     }
 
-    /// Switch to the previous tab (wraps around).
+    /// Switch to the previous tab, if there is one.
     pub fn prev_tab(&mut self) -> Command<AppMsg> {
         let _ = self.timeline.update(TimelineMessage::PreviousTabSelected);
         log::debug!(

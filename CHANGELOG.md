@@ -9,6 +9,20 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 
 ## [Unreleased]
 
+### Fixed
+
+- A note or reply that no relay confirmed is kept, and `n` opens it to send again, a
+  reply still as the reply it was. Sending it unchanged does not post it twice, even if
+  a relay had taken it after all
+- A relay that is slow to answer a note, reply, reaction or repost no longer stops the
+  timeline, the tabs and everything else until it does
+- The home timeline shows the people you follow even if no relay could be reached in the
+  first ten seconds. It used to show only your own notes until nostui was restarted
+- An error about a missing or invalid `key` names the files it was looked for in, and
+  says so when `config.ini` holds JSON
+- An error about a log that cannot be written names the log, and comes after any error
+  about the configuration
+
 ## [0.2.0] - 2027-01-02
 
 ### Added
