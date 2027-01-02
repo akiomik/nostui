@@ -498,10 +498,12 @@ impl<'a> TearsApp<'a> {
     /// gone there is no ceiling above that, and on a busy feed redraw frequency tracks
     /// relay throughput where 0.10.x clamped it to `--frame-rate`.
     ///
-    /// That remainder is a known, accepted regression, not an oversight. `without_redraw`
-    /// is not a general fix: the declaration is false for an arm that appends to the
-    /// timeline. Bounding it properly means deciding per message whether the view actually
-    /// changed — tracked in #510.
+    /// That remainder was measured and is kept (#510). On an idle feed it is nothing. At
+    /// 50 notes a second from four relays it came to about 80 renders a second of 0.2 ms
+    /// each, and the whole process used under 4% of one core. `without_redraw` is not a
+    /// way to lower it: the declaration is false for an arm that appends to the timeline.
+    /// Should it ever need lowering, decide per message whether the view changed. A note
+    /// that several relays deliver is the first place to look.
     fn handle_nostr_subscription_message(
         &mut self,
         msg: NostrSubscriptionMessage,

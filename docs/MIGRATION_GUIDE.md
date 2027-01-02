@@ -6,45 +6,20 @@ This document describes breaking changes and how to migrate your configuration.
 
 ### Breaking Changes
 
-#### Changed: Keybindings are now grouped by screen
-
-**What changed:**
-- Keybindings are now nested under a screen name (currently `Home`) instead of being defined directly under `keybindings`
-- Flat keybindings from older configs are silently ignored after upgrading. The application still works because the default keybindings are merged in, but any custom keybindings you defined will no longer take effect until you move them under `Home`
-
-**Migration steps:**
-
-Wrap your existing keybindings in a `Home` object:
-
-```diff
-{
-  "keybindings": {
--   "<q>": "Quit",
--   "<n>": "NewTextNote",
--   "<Ctrl-p>": "SubmitTextNote"
-+   "Home": {
-+     "<q>": "Quit",
-+     "<n>": "NewTextNote",
-+     "<Ctrl-p>": "SubmitTextNote"
-+   }
-  }
-}
-```
-
----
-
 #### Removed: Suspend functionality
 
 **What changed:**
 - The `Suspend` key action has been removed from keybindings
 - `SystemMsg::Suspend` has been removed from the message system
 - `Ctrl-z` keybinding support has been removed from the default configuration
+- A configuration that still binds a key to `Suspend` stops nostui from starting, with `enum Action does not have variant constructor Suspend`. The configuration v0.1.1 ships binds `<Ctrl-z>` to it, so a copy of that file is affected
+- `Tick`, `Render`, `Resume`, `Refresh` and `Help` were accepted as action names too, and are refused in the same way
 
 **Migration steps:**
 
 1. **Remove Suspend keybinding from your config file**
 
-   If you have a custom configuration file (e.g., `~/.config/nostui/config.json5`), remove any `Suspend` action mappings:
+   If you have a custom configuration file (e.g., `~/.config/nostui/config.json5`), remove any mappings to `Suspend` or to the other names above:
 
    ```diff
    {
@@ -162,6 +137,41 @@ Drop the option wherever nostui is launched — a shell alias, a `.desktop` entr
 
 **Note:**
 Nothing about nostui's responsiveness depended on this value. Input, relay events, and media events were never delivered on the tick; they have always arrived on their own subscriptions.
+
+---
+
+#### Changed: `Ctrl-c` and `Ctrl-d` do not quit while you are writing a note
+
+**What changed:**
+- While the note input is open, both keys go to the text. In v0.1.1 they quit nostui, as did `q`, and the note was lost
+
+**Migration steps:**
+
+Press `Esc` to close the input first, then quit.
+
+---
+
+#### Changed: `--version` no longer includes the commit
+
+**What changed:**
+- The first line is now the package version alone, such as `nostui v0.2.0`. v0.1.1 printed `nostui v0.1.1-v0.1.1-0-g55d6aac`
+
+**Migration steps:**
+
+Nothing, unless a script of yours parses that line.
+
+---
+
+#### Changed: Release binaries and building from source
+
+**What changed:**
+- The Linux binaries are now built on Ubuntu 22.04. The arm64 and i686 ones may need up to glibc 2.35, where those of v0.1.1 needed 2.18. The x86_64 one needs at most 2.35, where that of v0.1.1 needed 2.39
+- The `.sha256` file for Windows now holds the hash and the file name, like those for the other platforms, rather than the hash alone
+- Building from source needs a newer Rust: dependencies in `Cargo.lock` declare up to 1.88, where those of v0.1.1 declared up to 1.85
+
+**Migration steps:**
+
+On an arm64 or i686 Linux with an older glibc, build nostui from source.
 
 ### Deprecations
 
