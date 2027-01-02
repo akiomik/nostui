@@ -54,10 +54,10 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 ### Deprecated
 
 - `privatekey` in the configuration. It will be removed in 0.3.0: rename it to
-  `key`
+  `key`. nostui says so on the screen until you do
 - Keybindings to `Suspend`, `Tick`, `Render`, `Resume`, `Refresh` or `Help`. The
-  key does nothing and the log has a warning. From 0.3.0 they stop nostui from
-  starting
+  key does nothing, and nostui says on the screen which bindings to delete. From
+  0.3.0 they stop nostui from starting
 
 ### Removed
 

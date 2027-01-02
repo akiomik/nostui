@@ -7,7 +7,10 @@ use ratatui::prelude::*;
 
 use crate::{
     application::state::AppState,
-    presentation::widgets::status_bar::{StatusBarWidget, ViewContext as StatusBarViewContext},
+    presentation::widgets::{
+        notice::NoticeWidget,
+        status_bar::{StatusBarWidget, ViewContext as StatusBarViewContext},
+    },
 };
 
 pub mod home;
@@ -36,17 +39,28 @@ impl Components {
     pub fn render(&mut self, frame: &mut Frame, state: &AppState) {
         let area = frame.area();
 
-        // Create layout: [main area, status bar (2 rows)]
+        // At most a third of the screen, so that a long one leaves room for the timeline.
+        let notice = NoticeWidget::new(&state.config.config.before_0_3_0, area.width);
+        let notice_height = notice
+            .as_ref()
+            .map_or(0, |notice| notice.height().min(area.height / 3));
+
+        // Create layout: [main area, notice, status bar (2 rows)]
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints(vec![
-                Constraint::Min(0),    // Main area (home)
-                Constraint::Length(2), // Status bar (2 rows)
+                Constraint::Min(0),                // Main area (home)
+                Constraint::Length(notice_height), // What to change in the configuration
+                Constraint::Length(2),             // Status bar (2 rows)
             ])
             .split(area);
 
         // Render home component in main area
         self.home.view(state, frame, layout[0]);
+
+        if let Some(notice) = notice {
+            frame.render_widget(notice, layout[1]);
+        }
 
         // Render status bar at bottom
         let status_bar_ctx = StatusBarViewContext {
@@ -54,7 +68,7 @@ impl Components {
             user_profile: state.user.current_user(),
         };
         let status_bar = StatusBarWidget::new(state.status_bar.clone(), status_bar_ctx);
-        frame.render_widget(status_bar, layout[1]);
+        frame.render_widget(status_bar, layout[2]);
     }
 }
 
@@ -111,6 +125,61 @@ mod tests {
             row(7).contains("[Probe] probe message"),
             "expected the status bar on the bottom row, got: {}",
             row(7)
+        );
+    }
+
+    fn screen(state: &AppState, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| Components::new().render(frame, state))
+            .expect("draw should not fail");
+
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                row.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    fn state_to_change(changes: &[&str]) -> AppState<'static> {
+        let mut state = AppState::default();
+        state.config.config.before_0_3_0 = changes.iter().map(|&c| c.to_owned()).collect();
+
+        state
+    }
+
+    #[test]
+    fn what_to_change_is_wrapped_above_the_status_bar() {
+        let state = state_to_change(&["rename `privatekey` to `key`"]);
+
+        assert_eq!(
+            screen(&state, 29, 18)[11..16],
+            [
+                "Change your configuration bef",
+                "ore nostui 0.3.0, or it will",
+                "not start:",
+                "- rename `privatekey` to `key",
+                "`",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_list_of_changes_leaves_two_thirds_of_the_screen() {
+        let state = state_to_change(&["one", "two", "three", "four", "five", "six"]);
+        let screen = screen(&state, 70, 12);
+
+        assert_eq!(screen[5], "");
+        assert_eq!(
+            screen[6..10],
+            [
+                "Change your configuration before nostui 0.3.0, or it will not start:",
+                "- one",
+                "- two",
+                "- three",
+            ]
         );
     }
 }

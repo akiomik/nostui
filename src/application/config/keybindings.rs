@@ -34,6 +34,8 @@ pub(super) struct UserKeyBindings {
     /// default on one of these would make a key that did nothing in v0.1.1 act, and `f`
     /// and `t` publish.
     unbound: HashSet<KeyEvent>,
+    /// How to get rid of each of those bindings, for [`super::Config::before_0_3_0`].
+    pub(super) changes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -98,6 +100,8 @@ impl UserKeyBindings {
                         "`{name}`{file} is ignored: nostui no longer has the action \
                          `{action}`, and will refuse to start with it from 0.3.0"
                     ));
+                    read.changes
+                        .push(format!("delete `{name}`, which is bound to `{action}`"));
                     read.unbound.insert(key);
                 } else {
                     let action = Action::deserialize(action.into_deserializer())
