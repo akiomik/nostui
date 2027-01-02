@@ -60,6 +60,10 @@ The pull request that bumps the version renames `## [Unreleased]` to
 `[X.Y.Z]`, pointing at `releases/tag/vX.Y.Z`, and repoints `[unreleased]` at
 `compare/vX.Y.Z...HEAD`.
 
+The section becomes the text of the GitHub release page, and a tag whose version has
+none is not released. `scripts/release-notes.sh X.Y.Z vX.Y.Z` prints that text, and
+so does the summary of the `CD` run of every pull request.
+
 ## Tests
 
 Tests live in a `mod tests` at the end of the file they exercise, the one
