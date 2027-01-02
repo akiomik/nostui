@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::time::Instant;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use nostr_sdk::prelude::*;
@@ -20,10 +19,6 @@ use crate::infrastructure::subscription::media::MediaEvents;
 use crate::infrastructure::subscription::nostr::NostrEvents;
 use crate::model::nostr_gateway::Message as NostrSubscriptionMessage;
 use crate::presentation::components::Components;
-
-mod held_key;
-
-use held_key::HeldKey;
 
 /// Initialization flags for the Tears application
 #[derive(Debug)]
@@ -52,8 +47,6 @@ pub struct TearsApp<'a> {
     keys: Option<Keys>,
     /// Configuration (including keybindings)
     config: Config,
-    /// The key that is down, for the actions holding one must not repeat.
-    held_key: HeldKey,
 }
 
 impl<'a> Application for TearsApp<'a> {
@@ -84,7 +77,6 @@ impl<'a> Application for TearsApp<'a> {
             pubkey: flags.pubkey,
             config,
             keys: flags.keys,
-            held_key: HeldKey::default(),
         };
 
         // Return initial commands if needed
@@ -291,10 +283,6 @@ impl<'a> TearsApp<'a> {
             return Command::none().without_redraw();
         }
 
-        // Before the kind is normalised away: a terminal that does report a repeat as one
-        // has settled the question.
-        let held = self.held_key.press(key, Instant::now()) || key.kind == KeyEventKind::Repeat;
-
         // Reduce the key to what `KeyEvent::new` would have built, which is what the
         // keybinding map was parsed from. It compares `kind` and `state` as well as the
         // code and modifiers, and the two paths below compare various subsets, so a key
@@ -311,19 +299,14 @@ impl<'a> TearsApp<'a> {
         if self.state.editor.is_active() {
             self.handle_composing_mode_key(key)
         } else {
-            self.handle_normal_mode_key(key, held)
+            self.handle_normal_mode_key(key)
         }
     }
 
     /// Handle key input in Normal mode
-    ///
-    /// `held` is whether the key was down already, which some actions ignore (#543).
-    fn handle_normal_mode_key(&mut self, key: KeyEvent, held: bool) -> Command<AppMsg> {
+    fn handle_normal_mode_key(&mut self, key: KeyEvent) -> Command<AppMsg> {
         // First, try to resolve from configured keybindings
         if let Some(action) = self.config.keybindings.home.get(&key) {
-            if held && !action.repeats() {
-                return Command::none().without_redraw();
-            }
             return self.handle_action(action.clone());
         }
 
@@ -609,13 +592,11 @@ mod tests {
     use nostr_sdk::prelude::Event as NostrEvent;
     use nowhear::Track;
     use tears::testing::TestStore;
-    use tokio::sync::mpsc;
 
     use super::*;
     use crate::application::config::Config;
     use crate::domain::nostr::FeedKind;
     use crate::model::editor::Message as EditorMessage;
-    use crate::model::nostr_gateway::NostrCommand;
     use crate::model::status_bar::Message as StatusBarMessage;
     use crate::model::timeline::Message as TimelineMessage;
 
@@ -1078,21 +1059,8 @@ mod tests {
     fn a_decorated_key_reaches_its_binding() {
         let mut store = store_with_binding(
             KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            KeyAction::ScrollToTop,
+            KeyAction::NewTextNote,
         );
-        store.send(AppMsg::Nostr(NostrMsg::SubscriptionMessage(
-            NostrSubscriptionMessage::SubscriptionCreated {
-                feed: FeedKind::Home,
-                subscription_id: SubscriptionId::new("home"),
-            },
-        )));
-        store.send(notification(ClientNotification::Message {
-            relay_url: create_test_relay_url(),
-            message: Box::new(RelayMessage::Event {
-                subscription_id: Cow::Owned(SubscriptionId::new("home")),
-                event: Cow::Owned(create_test_note()),
-            }),
-        }));
 
         // A held key on a keyboard with the numpad lit: both decorated fields at once.
         store.send(AppMsg::System(SystemMsg::KeyInput(
@@ -1104,7 +1072,7 @@ mod tests {
             ),
         )));
 
-        assert_eq!(store.state().state.timeline.selected_index(), Some(0));
+        assert!(store.state().state.editor.is_active());
         store.finish();
     }
 
@@ -1302,67 +1270,6 @@ mod tests {
                 (FeedKind::Mention, tabs),
                 "{action:?}"
             );
-        }
-
-        Ok(())
-    }
-
-    /// Three presses in a row, which is what holding the key for a moment sends, and also
-    /// somebody who wants three tabs gone.
-    #[test]
-    fn a_key_pressed_again_at_once_goes_on_scrolling_and_closing_tabs() -> Result<()> {
-        let author = Keys::generate();
-        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
-        let hold = |action, tab| -> Result<(Option<usize>, usize)> {
-            let mut app = app_in_the_middle_of_everything(&author)?;
-            let _ = app.state.select_tab(tab);
-            app.config.keybindings.home.insert(key, action);
-            for _ in 0..3 {
-                let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
-            }
-            Ok((
-                app.state.timeline.selected_index(),
-                app.state.timeline.tabs().len(),
-            ))
-        };
-
-        // From the middle of five notes, so one step would leave it at 1.
-        assert_eq!(hold(KeyAction::ScrollUp, 0)?, (Some(0), 3));
-        assert_eq!(hold(KeyAction::CloseCurrentTab, 2)?, (Some(2), 1));
-
-        Ok(())
-    }
-
-    /// Counted as what the worker is handed, since that is what cannot be taken back.
-    #[test]
-    fn a_held_key_publishes_once() -> Result<()> {
-        let author = Keys::generate();
-        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
-
-        for action in [KeyAction::React, KeyAction::Repost] {
-            let mut app = app_in_the_middle_of_everything(&author)?;
-            let (sender, mut commands) = mpsc::unbounded_channel();
-            let _ = app.state.on_connection_ready(sender);
-            app.config.keybindings.home.insert(key, action.clone());
-
-            // The key in between ends the hold, so the last is refused only because the
-            // terminal calls it a repeat.
-            let other = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
-            let repeat = KeyEvent {
-                kind: KeyEventKind::Repeat,
-                ..key
-            };
-            for key in [key, key, key, other, repeat] {
-                let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
-            }
-
-            let mut published = 0;
-            while let Ok(command) = commands.try_recv() {
-                if matches!(command, NostrCommand::SendEventBuilder { .. }) {
-                    published += 1;
-                }
-            }
-            assert_eq!(published, 1, "{action:?}");
         }
 
         Ok(())

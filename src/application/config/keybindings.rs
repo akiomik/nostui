@@ -64,34 +64,6 @@ pub enum Action {
     SubmitTextNote,
 }
 
-impl Action {
-    /// Whether holding the key goes on doing this.
-    ///
-    /// What is published cannot be recalled, so it takes a press each. Everything else
-    /// goes on, closing tabs included: a held key cannot be told from one pressed twice
-    /// quickly, and ignoring somebody who closes two tabs in a row costs more than a tab
-    /// that can be opened again. There is no wildcard, so that a new action has to say
-    /// which it is (#543).
-    pub fn repeats(&self) -> bool {
-        match self {
-            Self::ScrollUp
-            | Self::ScrollDown
-            | Self::ScrollToTop
-            | Self::ScrollToBottom
-            | Self::Unselect
-            | Self::NewTextNote
-            | Self::ReplyTextNote
-            | Self::OpenAuthorTimeline
-            | Self::OpenMentionTimeline
-            | Self::CloseCurrentTab
-            | Self::PrevTab
-            | Self::NextTab
-            | Self::Quit => true,
-            Self::React | Self::Repost | Self::SubmitTextNote => false,
-        }
-    }
-}
-
 impl UserKeyBindings {
     /// Reads the value of `keybindings`, adding what it ignores to `warnings`.
     ///

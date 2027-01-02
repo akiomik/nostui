@@ -146,9 +146,6 @@ While the input form is open, keys go to the text. Only `SubmitTextNote` and
 always submit and close it. Closing it keeps the draft: it is there the next time you
 open the form, for a note or a reply, until you submit it or quit nostui.
 
-Holding a key repeats what it does, except for `React` and `Repost`, which publish
-once. Pressing the same key again within about a second counts as holding it.
-
 The following actions are available:
 
 | Action             | Description                          |

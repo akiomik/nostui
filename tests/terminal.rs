@@ -182,7 +182,10 @@ async fn holding_a_key_publishes_one_reaction_and_one_repost() -> Result<()> {
 
     nostui.select_newest()?;
     nostui.press("fffff")?;
+    nostui.wait_for_text("[Reacted]");
     nostui.press("ttttt")?;
+    nostui.wait_for_text("[Reposted]");
+    nostui.press("ft")?;
     // Everything goes down one queue, so by the time this is posted the rest is there.
     nostui.draft("n", "done")?;
     nostui.press(CTRL_P)?;

@@ -76,7 +76,7 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   relay has accepted it, and gives the reason when none did. It used to say so at
   once, whatever happened next
 - Holding `f` or `t` sends one reaction or repost, rather than one each time the key
-  repeats. To send another to the same note, wait about a second
+  repeats. Until nostui is restarted, a note gets no second one unless the first failed
 - A note holding nothing but spaces or blank lines is no longer published
 - The selection stays on the same note when an older one arrives
 - nostui no longer keeps a CPU core busy while it has nothing to do

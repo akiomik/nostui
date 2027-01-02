@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crossterm::event::KeyEvent;
 use nostr_sdk::prelude::*;
@@ -68,6 +68,9 @@ pub struct AppState<'a> {
     /// Keyed rather than ordered: an outcome that never arrives leaves one stale entry
     /// instead of shifting every later answer onto the wrong submission.
     pending_publishes: HashMap<PublishId, PendingPublish>,
+    /// The reactions and reposts a relay has accepted, by the note they are for, as
+    /// [`PendingPublish`] names it. See [`Self::submit_engagement_for_selected`].
+    accepted_engagements: HashSet<(PublishKind, String)>,
     /// Source of [`PublishId`]s, monotonic for the life of the application.
     next_publish_id: u64,
     /// Whether the configured key can only read — an `npub` rather than a signing key.
@@ -90,7 +93,7 @@ const NOW_PLAYING_LABEL: &str = "Music";
 /// One value rather than a pair of labels: a publish that failed must not be described
 /// with the word for one that succeeded, and passing "Posted" and "Note" separately
 /// would let them drift apart at a call site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PublishKind {
     Note,
     /// A note with a reply target, which the bar has to name apart from a top-level one:
@@ -357,6 +360,11 @@ impl<'a> AppState<'a> {
 
     /// Build an engagement event for the selected note with `build` and submit it.
     /// No-op when nothing is selected.
+    ///
+    /// A note gets one of each, from the moment it is sent: a held key arrives as the same
+    /// press over and over, and what is published cannot be recalled (#543). One that
+    /// failed leaves the note free for another try. This is only what this run has sent;
+    /// nostui does not look for what the account published before.
     fn submit_engagement_for_selected(
         &mut self,
         kind: PublishKind,
@@ -371,6 +379,21 @@ impl<'a> AppState<'a> {
 
         let note_id = note.bech32_id();
         let event_builder = build(note);
+
+        // Said again rather than left alone, because `handle_timeline_msg` has cleared it.
+        if self.accepted_engagements.contains(&(kind, note_id.clone())) {
+            self.set_status(kind.settled_label(), note_id);
+            return Command::none();
+        }
+        if self
+            .pending_publishes
+            .values()
+            .any(|pending| pending.kind == kind && pending.message == note_id)
+        {
+            self.set_status(PENDING_LABEL, note_id);
+            return Command::none();
+        }
+
         log::info!("{} event: {note_id}", kind.subject());
 
         let _ = self.publish(kind, note_id, event_builder);
@@ -711,7 +734,13 @@ impl<'a> AppState<'a> {
         // #516; doing it here would be the arbitration policy growing a case at a time,
         // which is what that issue exists to stop.
         match result {
-            Ok(()) => self.set_status(pending.kind.settled_label(), pending.message),
+            Ok(()) => {
+                if matches!(pending.kind, PublishKind::Reaction | PublishKind::Repost) {
+                    self.accepted_engagements
+                        .insert((pending.kind, pending.message.clone()));
+                }
+                self.set_status(pending.kind.settled_label(), pending.message);
+            }
             Err(reason) => self.report_publish_failure(
                 pending.kind,
                 PublishFailure::Reported,
@@ -969,6 +998,7 @@ mod tests {
     use crate::domain::{nostr::Profile, text::shorten_npub};
     use color_eyre::eyre::Result;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::iter;
     use std::time::Duration;
 
     fn create_track(title: &str) -> Track {
@@ -2192,6 +2222,83 @@ mod tests {
             rx.try_recv(),
             Ok(NostrCommand::SendEventBuilder { .. })
         ));
+
+        Ok(())
+    }
+
+    /// How many publishes the worker has been handed since this was last asked.
+    fn sent(commands: &mut mpsc::UnboundedReceiver<NostrCommand>) -> usize {
+        iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| matches!(command, NostrCommand::SendEventBuilder { .. }))
+            .count()
+    }
+
+    /// #543: the same press over and over, before the relay answers and after. The bar
+    /// goes on saying how the first one stands.
+    #[test]
+    fn a_note_gets_one_reaction_and_one_repost_however_often_they_are_asked_for() -> Result<()> {
+        for (engage, settled) in [
+            (
+                AppState::react_to_selected as fn(&mut AppState<'static>) -> Command<AppMsg>,
+                "Reacted",
+            ),
+            (AppState::repost_selected, "Reposted"),
+        ] {
+            // The other one is on its way already, and does not stand in for this one.
+            let (mut state, mut rx, other, note_id) = state_with_a_pending_reaction();
+            if settled == "Reacted" {
+                let _ = state.resolve_publish(other, Err(String::from("refused")));
+            }
+            let _ = sent(&mut rx);
+
+            let _ = engage(&mut state);
+            let _ = engage(&mut state);
+
+            assert_eq!(sent(&mut rx), 1, "{settled}, unanswered");
+            let sending = format!("[Sending] {note_id}");
+            assert_eq!(state.status_bar.message(), Some(sending.as_str()));
+
+            let pending: Vec<PublishId> = state.pending_publishes.keys().copied().collect();
+            for id in pending {
+                let _ = state.resolve_publish(id, Ok(()));
+            }
+            let _ = state.clear_status_message();
+            let _ = engage(&mut state);
+
+            assert_eq!(sent(&mut rx), 0, "{settled}, accepted");
+            let accepted = format!("[{settled}] {note_id}");
+            assert_eq!(state.status_bar.message(), Some(accepted.as_str()));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_reaction_that_failed_can_be_sent_again() {
+        let (mut state, mut rx, id, _) = state_with_a_pending_reaction();
+        let _ = sent(&mut rx);
+
+        let _ = state.resolve_publish(id, Err(String::from("refused")));
+        let _ = state.react_to_selected();
+
+        assert_eq!(sent(&mut rx), 1);
+    }
+
+    /// A note arriving above the selected one while the key is held must not become the
+    /// one reacted to. Selecting it is what does that.
+    #[test]
+    fn a_held_reaction_stays_on_its_note_when_a_newer_one_arrives() -> Result<()> {
+        let (mut state, mut rx, _, _) = state_with_a_pending_reaction();
+        let _ = sent(&mut rx);
+
+        let newer = create_text_note(&Keys::generate(), "newer", Timestamp::from(2000))?;
+        let _ = state.process_nostr_event_for_tab(newer, &FeedKind::Home);
+        let _ = state.react_to_selected();
+        assert_eq!(sent(&mut rx), 0, "still the first note");
+
+        let _ = state.select_first_note();
+        let _ = state.react_to_selected();
+        assert_eq!(sent(&mut rx), 1, "the newer note");
 
         Ok(())
     }
