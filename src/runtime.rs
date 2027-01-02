@@ -738,6 +738,26 @@ mod tests {
         assert_eq!(app.state.status_bar.message(), None);
     }
 
+    /// The bar is not left on "loading...", nor the timeline deaf to keys, when nobody
+    /// knows whom the user follows.
+    #[test]
+    fn a_missing_contact_list_ends_startup_and_a_found_one_ends_the_error() {
+        let mut app = create_test_app();
+
+        for (message, bar) in [
+            (
+                NostrSubscriptionMessage::ContactListMissing,
+                "[ERR: Home] the people you follow are not known yet, showing only your notes",
+            ),
+            (NostrSubscriptionMessage::HomeFeedRestarted, "[Home] loaded"),
+        ] {
+            let _ = app.update(AppMsg::Nostr(NostrMsg::SubscriptionMessage(message)));
+
+            assert!(!app.state.startup.is_in_progress());
+            assert_eq!(app.state.status_bar.message(), Some(bar));
+        }
+    }
+
     #[test]
     fn select_first_with_notes() {
         let mut app = create_test_app();
