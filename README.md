@@ -18,7 +18,7 @@ A TUI client for [Nostr](https://nostr.com)
 
 ## Getting Started
 
-Dowonload binaries from the [release](https://github.com/akiomik/nostui/releases/latest) page.
+Download binaries from the [release](https://github.com/akiomik/nostui/releases/latest) page.
 
 Or, install manually via `crates.io`:
 
@@ -31,6 +31,9 @@ On NetBSD, a package is available from the official repositories. To install it,
 ```shell
 pkgin install nostui
 ```
+
+The crate is there to install nostui from. Using it as a library is not supported, and
+its Rust API can change in any release.
 
 ## Setup
 
@@ -171,6 +174,11 @@ The following actions are available:
 
 For how the codebase is organised — the layers, their dependency direction, and
 the contracts between them — see [docs/architecture.md](docs/architecture.md).
+
+## Design
+
+The decisions that changes are judged by, such as how releases treat breaking changes,
+are in [DESIGN.md](DESIGN.md).
 
 ## Contributing
 
