@@ -20,6 +20,13 @@ such a decision, or changes one, updates this file.
   first failed: what is published cannot be recalled. What decides is what has been
   sent, not a guess from timing at whether a key is held.
 
+## Checks
+
+- **Checks that guard what reaches a user come first.** They are kept, and a gap in
+  them is worth closing.
+- **What only looks after the repository itself is kept small.** Code that nothing
+  uses goes, and its tests with it.
+
 ## Not supported
 
 - Using the crate as a library. Its `pub` items serve the binary and its tests,
