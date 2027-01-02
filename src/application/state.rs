@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crossterm::event::KeyEvent;
 use nostr_sdk::prelude::*;
-use nowhear::Track;
+use nowhear::{MediaSourceError, Track};
 use tears::prelude::*;
 use tokio::sync::mpsc;
 
@@ -526,6 +526,19 @@ impl<'a> AppState<'a> {
         });
         let _ = self.dispatch_nostr(outcome);
 
+        Command::none()
+    }
+
+    /// Say that the now-playing line will not change again until nostui is restarted.
+    ///
+    /// Shown, unlike a relay refusing the status (#521), because there is something to do
+    /// about it, and because nothing else would ever say so.
+    pub fn report_media_stopped(&mut self, error: &MediaSourceError) -> Command<AppMsg> {
+        log::error!("media source stopped: {error}");
+        self.set_status_error(
+            NOW_PLAYING_LABEL,
+            format!("stopped watching media players: {error}"),
+        );
         Command::none()
     }
 
