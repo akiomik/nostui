@@ -1,0 +1,342 @@
+//! The built binary on a real terminal, against a real relay.
+//!
+//! Everything between `main` and the application's `update` is wiring: the key crossterm
+//! decodes, the subscription that carries it, the worker that talks to relays, the frame
+//! that reaches the terminal, the terminal that is handed back at the end. A unit test
+//! stands on one side of that wiring and cannot see it come loose. So these run nostui on
+//! a pseudo-terminal, type at it, and assert on the two things outside it: what the
+//! screen shows, and what the relay holds.
+//!
+//! The relay is `nostr-sdk`'s, on a loopback port of its own per test. Nothing here
+//! reaches the network.
+//!
+//! Every wait is for something to become true, with a deadline that only a failure
+//! reaches. Nothing sleeps for a fixed time and then looks, so a slow machine is slow
+//! here rather than red. A wait that fails prints the screen and the log.
+//!
+//! Unix only: the pseudo-terminal, and the signal one of these sends, are.
+#![cfg(unix)]
+
+mod support;
+
+use std::net::TcpListener;
+use std::num::NonZeroU16;
+
+use nostr_sdk::prelude::*;
+use nostui::Result;
+use pretty_assertions::assert_eq;
+
+use support::{Nostui, World};
+
+const CTRL_C: &str = "\x03";
+const CTRL_P: &str = "\x10";
+const CTRL_W: &str = "\x17";
+const ESC: &str = "\x1b";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_home_feed_shows_what_followed_accounts_wrote() -> Result<()> {
+    let world = World::new().await?;
+    let alice = Keys::generate();
+    let stranger = Keys::generate();
+    world.follow(&[&alice]).await?;
+    world.name(&alice, "alice").await?;
+    world
+        .note(&alice, "a note from a followed account", 20)
+        .await?;
+    world.note(&stranger, "a note from a stranger", 10).await?;
+
+    let nostui = Nostui::start(&world.config())?;
+
+    nostui.wait_for("the note under its author's name", |screen| {
+        screen.contains("a note from a followed account") && screen.contains("alice")
+    });
+    // The stranger's note is the newer one, so it would have been drawn above.
+    assert!(!nostui.screen().contains("a note from a stranger"));
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_published_while_nostui_runs_appears_without_a_key_being_pressed() -> Result<()> {
+    let world = World::new().await?;
+    world
+        .note(&world.me, "written before the start", 20)
+        .await?;
+    let nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("written before the start");
+
+    world.new_note(&world.me, "written after the start").await?;
+
+    nostui.wait_for_text("written after the start");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_composed_note_reaches_the_relay_and_the_screen_says_so() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    // `q` quits and `n` opens the composer outside it; inside it they are letters.
+    nostui.draft("n", "quit? no, 日本語")?;
+    nostui.press(CTRL_P)?;
+
+    nostui.wait_for_text("[Posted] quit? no, 日本語");
+    let notes = world.events_by_me(Kind::TextNote).await?;
+    let contents: Vec<&str> = notes.iter().map(|note| note.content.as_str()).collect();
+    assert_eq!(contents, ["quit? no, 日本語", "an earlier note"]);
+
+    Ok(())
+}
+
+/// A paste is the whole draft in one read. nostui does not ask for bracketed paste, so
+/// it arrives as keys, and the one that opens the composer can be among them.
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_that_arrive_all_at_once_make_the_draft_they_spell() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.press("nthe quick brown fox jumps over the lazy dog")?;
+
+    nostui.wait_for_text("│the quick brown fox jumps over the lazy dog ");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_draft_reaches_no_relay() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.draft("n", "never mind")?;
+    nostui.press(ESC)?;
+    nostui.wait_for("the composer to close", |screen| {
+        !screen.contains("never mind")
+    });
+
+    // A second note, so the relay is asked after something that came later than the
+    // cancelled one would have: both go down one queue.
+    nostui.draft("n", "this one")?;
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[Posted] this one");
+    let notes = world.events_by_me(Kind::TextNote).await?;
+    let contents: Vec<&str> = notes.iter().map(|note| note.content.as_str()).collect();
+    assert_eq!(contents, ["this one", "an earlier note"]);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_a_reaction_and_a_repost_all_name_the_selected_note() -> Result<()> {
+    let world = World::new().await?;
+    let alice = Keys::generate();
+    world.follow(&[&alice]).await?;
+    world.note(&alice, "the older note", 30).await?;
+    let target = world.note(&alice, "the selected note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for("both notes", |screen| {
+        screen.contains("the older note") && screen.contains("the selected note")
+    });
+
+    nostui.select_newest()?;
+    nostui.press("f")?;
+    nostui.wait_for_text("[Reacted]");
+    nostui.press("t")?;
+    nostui.wait_for_text("[Reposted]");
+    nostui.draft("r", "a reply")?;
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[Replied] a reply");
+
+    for kind in [Kind::Reaction, Kind::Repost, Kind::TextNote] {
+        let events = world.events_by_me(kind).await?;
+        let named: Vec<Vec<EventId>> = events
+            .iter()
+            .map(|event| event.tags.event_ids().collect())
+            .collect();
+        assert_eq!(named, [vec![target.id]], "{kind:?}");
+    }
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_every_relay_refuses_is_not_called_posted() -> Result<()> {
+    let world = World::refusing_notes_by_me().await?;
+    let alice = Keys::generate();
+    world.follow(&[&alice]).await?;
+    world.note(&alice, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.draft("n", "unwelcome")?;
+    nostui.press(CTRL_P)?;
+
+    nostui.wait_for_text("[ERR: Note] no relay confirmed the event");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_npub_reads_the_feed_and_publishes_nothing() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let Ok(npub) = world.me.public_key().to_bech32();
+    let mut nostui = Nostui::start(&world.config_with_key(&npub))?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.draft("n", "signed by nobody")?;
+    nostui.press(CTRL_P)?;
+
+    nostui.wait_for_text("[ERR: Note] read-only mode");
+    assert_eq!(world.events_by_me(Kind::TextNote).await?.len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_author_tab_shows_the_author_and_closing_it_returns_home() -> Result<()> {
+    let world = World::new().await?;
+    let alice = Keys::generate();
+    world.follow(&[&alice]).await?;
+    world.note(&world.me, "written by me", 30).await?;
+    world.note(&alice, "written by alice", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for("both notes", |screen| {
+        screen.contains("written by me") && screen.contains("written by alice")
+    });
+
+    nostui.select_newest()?;
+    nostui.press("i")?;
+    nostui.wait_for("a tab holding only her note", |screen| {
+        screen.contains("written by alice") && !screen.contains("written by me")
+    });
+
+    nostui.press(CTRL_W)?;
+    nostui.wait_for("the home tab again", |screen| {
+        screen.contains("written by alice") && screen.contains("written by me")
+    });
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mention_tab_shows_a_stranger_the_home_feed_does_not() -> Result<()> {
+    let world = World::new().await?;
+    let stranger = Keys::generate();
+    world.note(&world.me, "written by me", 30).await?;
+    world
+        .mention(&stranger, "a stranger says hello", 20)
+        .await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("written by me");
+    assert!(!nostui.screen().contains("a stranger says hello"));
+
+    nostui.press("m")?;
+
+    nostui.wait_for("a tab holding only the mention", |screen| {
+        screen.contains("a stranger says hello") && !screen.contains("written by me")
+    });
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scrolling_past_the_last_note_loads_older_ones() -> Result<()> {
+    let world = World::new().await?;
+    // One page is 50, so the first of these is left behind it.
+    for age in (1..=51).rev() {
+        world
+            .note(&world.me, &format!("note {age:02}"), age * 10)
+            .await?;
+    }
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("note 01");
+
+    // Pressed again until it lands: "the last note" is whichever has arrived so far.
+    nostui.press_until("G", "the last note of the first page", |screen| {
+        screen.contains("note 50")
+    })?;
+    assert!(!nostui.screen().contains("note 51"));
+    nostui.press("j")?;
+
+    nostui.press_until("G", "the note before the first page", |screen| {
+        screen.contains("note 51")
+    })?;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resized_terminal_is_redrawn_to_its_new_size() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    let (rows, cols) = (NonZeroU16::new(12), NonZeroU16::new(50));
+    nostui.resize(rows.expect("not zero"), cols.expect("not zero"))?;
+
+    nostui.wait_for("the status bar on the new bottom row", |screen| {
+        screen
+            .lines()
+            .nth(11)
+            .is_some_and(|row| row.contains("[Home]"))
+            && screen.contains("an earlier note")
+    });
+
+    Ok(())
+}
+
+/// Every way out: the key, the one a raw terminal delivers as a byte, and the signal a
+/// terminal never sees.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_exits_cleanly_and_hands_the_terminal_back() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+
+    for way_out in ["q", CTRL_C, "SIGINT"] {
+        let mut nostui = Nostui::start(&world.config())?;
+        nostui.wait_for_text("an earlier note");
+        assert!(nostui.holds_the_terminal(), "{way_out:?}");
+
+        if way_out == "SIGINT" {
+            nostui.interrupt()?;
+        } else {
+            nostui.press(way_out)?;
+        }
+
+        assert!(nostui.wait_for_exit()?.success(), "{way_out:?}");
+        assert!(!nostui.holds_the_terminal(), "{way_out:?}");
+    }
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_is_not_there_leaves_nostui_usable() -> Result<()> {
+    // Bound and dropped, so nothing is listening on it.
+    let vacant = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let world = World::new().await?;
+    let Ok(nsec) = world.me.secret_key().to_bech32();
+    let config = format!(r#"{{"key": "{nsec}", "relays": ["ws://{vacant}"]}}"#);
+
+    let mut nostui = Nostui::start(&config)?;
+    nostui.wait_for_text("No notes to display");
+    nostui.draft("n", "still here")?;
+    nostui.press(ESC)?;
+    // Waited for, or the two would be read as one key: `Esc` is how `Alt` is spelled.
+    nostui.wait_for("the composer to close", |screen| {
+        !screen.contains("still here")
+    });
+    nostui.press("q")?;
+
+    assert!(nostui.wait_for_exit()?.success());
+
+    Ok(())
+}

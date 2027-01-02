@@ -60,6 +60,12 @@ predicates = "3"
 pretty_assertions = "1"
 rstest = "0.29"
 
+# `tests/terminal.rs` runs the built binary on a pseudo-terminal and reads the screen it
+# draws. Unix only, as that file is.
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty = "0.9"
+vt100 = "0.18"
+
 [lints.clippy]
 absolute_paths = "warn"
 clone_on_ref_ptr = "warn"
