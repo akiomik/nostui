@@ -15,6 +15,7 @@
 //! the application drives — `NostrEvents::stream()`, a `SendEventBuilder` command, the
 //! `EventPublished` that comes back — rather than the one function.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -29,6 +30,7 @@ use nostui::infrastructure::subscription::nostr::NostrEvents;
 use nostui::model::nostr_gateway::{Message, NostrCommand, PublishId};
 use nostui::Result;
 use tears::SubscriptionSource;
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 /// Long enough that a slow machine is not what fails this, short enough that a hung
@@ -162,6 +164,71 @@ async fn one_relay_acknowledging_is_a_publish_even_when_another_refuses() -> Res
     assert_eq!(offered_to_the_refusing_relay.load(Ordering::SeqCst), 1);
     assert_eq!(notes_held_by(&accepting_url, keys.public_key()).await?, 1);
     assert_eq!(notes_held_by(&refusing_url, keys.public_key()).await?, 0);
+
+    Ok(())
+}
+
+/// Holds every event until it has a permit, and refuses the ones that ask for it.
+#[derive(Debug)]
+struct AnswerWhenLetGo(Arc<Semaphore>);
+
+impl WritePolicy for AnswerWhenLetGo {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            let _ = self.0.acquire().await;
+            if event.content == "refuse me" {
+                WritePolicyResult::reject(MachineReadablePrefix::Blocked, "refused on purpose")
+            } else {
+                WritePolicyResult::Accept
+            }
+        })
+    }
+}
+
+/// The three are in flight when the worker is told to stop, since the relay has answered
+/// none. Disconnecting there and then would fail the two it goes on to accept.
+#[tokio::test]
+async fn publishes_in_flight_at_a_shutdown_each_get_their_own_answer() -> Result<()> {
+    let gate = Arc::new(Semaphore::new(0));
+    let relay = LocalRelay::builder()
+        .write_policy(AnswerWhenLetGo(Arc::clone(&gate)))
+        .build();
+    relay.run().await?;
+    let keys = Keys::generate();
+    let client = Client::new();
+    client.add_relay(relay.url().await).await?;
+    client.connect().await;
+    let mut stream =
+        NostrEvents::new(Arc::new(client), keys.public_key(), Some(keys.clone())).stream();
+    let Some(Message::Ready { sender }) = stream.next().await else {
+        panic!("the subscription's first message is Ready, carrying the command sender");
+    };
+
+    for (id, content) in [(1, "first"), (2, "refuse me"), (3, "third")] {
+        sender.send(NostrCommand::SendEventBuilder {
+            id: Some(PublishId(id)),
+            event_builder: EventBuilder::new(Kind::TextNote, content),
+        })?;
+    }
+    sender.send(NostrCommand::Shutdown)?;
+    // The worker closes the channel once it has seen the `Shutdown`.
+    timeout(PUBLISH_TIMEOUT, sender.closed()).await?;
+    gate.add_permits(1);
+
+    let mut accepted = BTreeMap::new();
+    timeout(PUBLISH_TIMEOUT, async {
+        while let Some(message) = stream.next().await {
+            if let Message::EventPublished { id, result } = message {
+                assert_eq!(accepted.insert(id.0, result.is_ok()), None, "{id:?} twice");
+            }
+        }
+    })
+    .await?;
+    assert_eq!(accepted, BTreeMap::from([(1, true), (2, false), (3, true)]));
 
     Ok(())
 }

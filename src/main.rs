@@ -33,8 +33,11 @@ async fn run_on_terminal(init_flags: InitFlags) -> Result<()> {
 }
 
 async fn tokio_main() -> Result<()> {
-    initialize_logging()?;
+    // First: an error made before it would be reported without it, and keep it out.
     initialize_panic_handler()?;
+    // Held until the configuration has been read. On a first run where both live in one
+    // directory, what to put there is what somebody needs to hear first.
+    let logging = initialize_logging();
 
     // Parsed for `--help`, `--version`, and to reject anything else; nostui takes no
     // options of its own since #527 removed `--tick-rate`. It binds nothing and returns
@@ -44,6 +47,7 @@ async fn tokio_main() -> Result<()> {
 
     // Load configuration
     let (config, identity) = Config::new()?;
+    logging?;
 
     // Create Nostr client
     let client = Client::new();

@@ -149,6 +149,11 @@ While the input form is open, keys go to the text. Only `SubmitTextNote` and
 always submit and close it. Closing it keeps the draft: it is there the next time you
 open the form, for a note or a reply, until you submit it or quit nostui.
 
+A note or reply that no relay confirmed comes back too, with the error in the status
+bar. `NewTextNote` opens it to send again, still as the reply it was, and so does
+`ReplyTextNote` on the note it answers. Sending it unchanged does not post it twice,
+even if a relay had taken it after all. Empty it to throw it away.
+
 The following actions are available:
 
 | Action             | Description                          |

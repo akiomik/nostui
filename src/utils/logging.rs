@@ -2,7 +2,7 @@
 use std::env;
 use std::fs::{self, File};
 
-use color_eyre::eyre::Result;
+use color_eyre::eyre::{eyre, Result};
 use tracing_error::ErrorLayer;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
@@ -11,9 +11,16 @@ use super::paths::{get_data_dir, LOG_ENV, LOG_FILE};
 
 pub fn initialize_logging() -> Result<()> {
     let directory = get_data_dir();
-    fs::create_dir_all(directory.clone())?;
     let log_path = directory.join(LOG_FILE.clone());
-    let log_file = File::create(&log_path)?;
+    let log_file = fs::create_dir_all(&directory)
+        .and_then(|()| File::create(&log_path))
+        .map_err(|e| {
+            eyre!(
+                "Unable to write the log, {}: {e}\n\
+                 Make that directory writable, or set NOSTUI_DATA to one that is.",
+                log_path.display()
+            )
+        })?;
     env::set_var(
         "RUST_LOG",
         env::var("RUST_LOG")
