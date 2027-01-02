@@ -241,6 +241,7 @@ composition driver and the only place that bridges the framework:
   its own restart and fail again with no backoff — whether it does is the race
   above. The error is the one media message that still redraws, which is the only
   thing costing that loop anything per iteration until #529 bounds it properly.
+- `instances` reports nothing, since no reducer is composed here.
 - `view` renders the components against `&AppState`.
 - input handling maps key events to a configured `Action` and then to an `AppMsg`.
 
