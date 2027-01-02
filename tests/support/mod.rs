@@ -108,6 +108,10 @@ impl Nostui {
         command.env("NOSTUI_CONFIG", &directory);
         command.env("NOSTUI_DATA", &directory);
         command.env("RUST_LOG", "nostui=info");
+        // CI asks for backtraces, and one is taller than the screen: it scrolls the
+        // error it belongs to out of sight.
+        command.env("RUST_BACKTRACE", "0");
+        command.env_remove("RUST_LIB_BACKTRACE");
         for (name, value) in env {
             command.env(name, value);
         }
@@ -259,7 +263,8 @@ impl Nostui {
         }
     }
 
-    fn log(&self) -> String {
+    /// What nostui has logged so far.
+    pub fn log(&self) -> String {
         fs::read_to_string(self.directory.join("nostui.log")).unwrap_or_default()
     }
 
@@ -383,6 +388,30 @@ impl World {
 
     pub fn config_with_key(&self, key: &str) -> String {
         format!(r#"{{"key": "{key}", "relays": ["{}"]}}"#, self.url)
+    }
+
+    /// The configuration of somebody who copied the one v0.1.1 shipped, added what it
+    /// left out, and gave `f` an action nostui no longer has.
+    pub fn v0_1_1_config(&self) -> String {
+        let Ok(nsec) = self.me.secret_key().to_bech32();
+        format!(
+            r#"{{
+                "privatekey": "{nsec}",
+                "relays": ["{}"],
+                "styles": {{"Home": {{"name": "bold red"}}}},
+                "keybindings": {{"Home": {{
+                    "<up>": "ScrollUp", "<k>": "ScrollUp",
+                    "<down>": "ScrollDown", "<j>": "ScrollDown",
+                    "<home>": "ScrollToTop", "<g>": "ScrollToTop",
+                    "<end>": "ScrollToBottom", "<Shift-g>": "ScrollToBottom",
+                    "<f>": "Refresh", "<t>": "Repost", "<esc>": "Unselect",
+                    "<q>": "Quit", "<Ctrl-d>": "Quit", "<Ctrl-c>": "Quit",
+                    "<Ctrl-z>": "Suspend", "<n>": "NewTextNote",
+                    "<r>": "ReplyTextNote", "<Ctrl-p>": "SubmitTextNote"
+                }}}}
+            }}"#,
+            self.url
+        )
     }
 
     #[cfg(target_os = "linux")]

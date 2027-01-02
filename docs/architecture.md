@@ -175,12 +175,10 @@ vocabulary, and orchestrates effects. Key modules/types:
   `UserState`.
 - `application::message` — `AppMsg` and its groups (`SystemMsg`, `TimelineMsg`,
   `EditorMsg`, `NostrMsg`). The message contract for the whole app.
-- `application::config` — `Config` (loaded from files), plus the UI config value
-  types `keybindings` (`KeyBindings`, `Action`) and `styles` (`Styles`).
-  `keybindings` is consumed by `runtime` for input resolution. `styles` is a
-  **reserved theming hook that is not yet wired up**: it is parsed and merged,
-  but no widget reads it — `presentation` currently hardcodes its `ratatui`
-  styles. It is kept here pending a future theming feature.
+- `application::config` — `Config` (loaded from files), the `Identity` nostui runs as,
+  and the UI config value types `keybindings` (`KeyBindings`, `Action`), consumed by
+  `runtime` for input resolution. `styles` (`Styles`) is not wired up: a configuration's
+  `styles` is ignored with a warning, and `presentation` hardcodes its `ratatui` styles.
 
 ### `infrastructure` — I/O adapters
 
@@ -338,12 +336,15 @@ result. For these payloads `application` is knowingly coupled to `crossterm` /
 
 ### Configuration
 
-`application::config::Config` aggregates all settings — app/Nostr settings plus
-the UI value types `KeyBindings` and `Styles` — and loads/merges them from
-config files. `runtime` reads `config.keybindings` to resolve input; `main.rs`
-builds the `Config` at startup. `config.styles` is parsed and merged but not yet
-consumed (see the `application::config` note above); it is a reserved hook for a
-future theming feature, not a live setting.
+`application::config::Config` aggregates all settings — relays, NIP-38 and
+`KeyBindings` — and loads/merges them from config files. `main.rs` calls
+`Config::new` at startup, which also answers the `Identity` to sign in as, so the
+secret key is not kept in the `Config` that `runtime` holds. `runtime` reads
+`config.keybindings` to resolve input.
+
+What an older configuration holds and nostui no longer uses (`styles`, retired
+action names) is ignored with a warning in the log. What would be misread is an
+error that names the setting and, where it can, the file.
 
 ## End-to-end flow
 

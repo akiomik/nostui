@@ -35,7 +35,9 @@ pkgin install nostui
 ## Setup
 
 > [!NOTE]
-> Other extensions supported are `.json5`, `.yaml`, `.toml` and `.ini`.
+> Other extensions supported are `.json5`, `.yaml`, `.yml`, `.toml` and `.ini`.
+> If there is more than one file, they are combined, and where two set the same thing
+> the later of `.json5`, `.json`, `.yml`, `.yaml`, `.toml` and `.ini` wins.
 
 1. Create a `config.json` to the following path:
 
@@ -54,6 +56,9 @@ pkgin install nostui
 
 `key` takes an `npub...` instead for read-only mode, and `relays` is optional —
 without it nostui uses its own list.
+
+`privatekey`, the name v0.1.1 used for `key`, is deprecated. It still works in 0.2.x and
+will be removed in 0.3.0, so rename it to `key`.
 
 `"nip-38": { "enabled": true }` is another key you can add. It broadcasts
 whatever you are playing as a NIP-38 status, to the relays above, where anyone
@@ -115,7 +120,7 @@ You can override or add keybindings in your config file under `keybindings.Home`
 The first of those binds another key to an action; the second rebinds one the
 defaults already use.
 
-Each key is written between `<` and `>`. Modifiers are joined with `-` (e.g. `<Ctrl-p>`, `<Shift-g>`, `<Alt-Enter>`). Special keys such as `up`, `down`, `home`, `end`, `esc`, `enter`, `tab` and `space` are also supported.
+Each key is written between `<` and `>`. Modifiers are joined with `-` (e.g. `<Ctrl-p>`, `<Shift-g>`, `<Alt-Enter>`). Special keys such as `up`, `down`, `home`, `end`, `esc`, `enter`, `tab` and `space` are also supported. A binding is a single key: a sequence such as `<z><x>` is not supported, and stops nostui from starting.
 
 > [!NOTE]
 > Because your settings are merged on top of the defaults, default keybindings cannot be removed. You can only add new keys or rebind a key to a different action.

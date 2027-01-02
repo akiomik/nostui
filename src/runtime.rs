@@ -295,7 +295,7 @@ impl<'a> TearsApp<'a> {
     /// Handle key input in Normal mode
     fn handle_normal_mode_key(&mut self, key: KeyEvent) -> Command<AppMsg> {
         // First, try to resolve from configured keybindings
-        if let Some(action) = self.config.keybindings.home.get(&vec![key]) {
+        if let Some(action) = self.config.keybindings.home.get(&key) {
             return self.handle_action(action.clone());
         }
 
@@ -595,7 +595,7 @@ mod tests {
     /// lookup and not what the shipped defaults happen to say.
     fn store_with_binding(key: KeyEvent, action: KeyAction) -> TestStore<TearsApp<'static>> {
         let mut flags = create_test_flags();
-        flags.config.keybindings.home.insert(vec![key], action);
+        flags.config.keybindings.home.insert(key, action);
         TestStore::new(flags)
     }
 
@@ -1114,7 +1114,7 @@ mod tests {
         };
         let after = |action| -> Result<Shown> {
             let mut app = app_in_the_middle_of_everything(&author)?;
-            app.config.keybindings.home.insert(vec![key], action);
+            app.config.keybindings.home.insert(key, action);
             let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
             Ok(shown(&app))
         };
@@ -1174,10 +1174,7 @@ mod tests {
         for (action, tabs) in [(KeyAction::PrevTab, 3), (KeyAction::CloseCurrentTab, 2)] {
             let mut app = app_in_the_middle_of_everything(&author)?;
             let _ = app.state.select_tab(2);
-            app.config
-                .keybindings
-                .home
-                .insert(vec![key], action.clone());
+            app.config.keybindings.home.insert(key, action.clone());
             let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
             let after = shown(&app);
             assert_eq!(

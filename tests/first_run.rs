@@ -82,52 +82,38 @@ fn a_missing_configuration_says_where_to_put_one_and_what_to_write_in_it() -> Re
     Ok(())
 }
 
-/// A working directory of this case's own, since a blank `NOSTUI_CONFIG` is what sends
-/// the loader at the working directory — `CARGO_TARGET_TMPDIR` itself would be probed by
-/// any case that later dropped a `config.*` beside it.
+/// `NOSTUI_CONFIG` set to nothing is set as far as `env::var` is concerned, and was once
+/// taken for a path, which sent nostui at the working directory
+/// ([#580](https://github.com/akiomik/nostui/issues/580)).
 ///
-/// Canonical, because the child resolves `.` through `getcwd`, which follows symlinks
-/// where `CARGO_TARGET_TMPDIR` does not: on a checkout reached through one, the two forms
-/// name the same directory and do not compare equal.
-#[cfg(unix)]
-fn blank_config_cwd() -> Result<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("first-run-blank-cwd");
-    fs::create_dir_all(&dir)?;
-
-    Ok(dir.canonicalize()?)
-}
-
-/// `NOSTUI_CONFIG` set to nothing is set as far as `env::var` is concerned, so the loader
-/// takes the empty path and joins each name onto it — probing the working directory. The
-/// message has to say so: it once printed `No configuration file found in ` and left the
-/// instruction under it pointing at nothing.
-///
-/// The case above cannot see this. It hands over an absolute directory, where
-/// `path::absolute` changes nothing and the empty path never arises.
-///
-/// Unix only, and not because Windows is known to differ. `make_envp` does write the
-/// entry as `NOSTUI_CONFIG=`, and what the child then reads back is not something this
-/// checkout can run. A case that is green or red for unmeasured reasons says less than
-/// one that does not run; `an_empty_directory_resolves_to_the_working_one` in
-/// `src/utils/paths.rs` covers the guard itself on every platform.
-#[cfg(unix)]
+/// Linux only, where `HOME` alone decides the platform directory once the variable that
+/// can override it is gone. The reading of the variable itself has a test on every
+/// platform, in `src/utils/paths.rs`.
+#[cfg(target_os = "linux")]
 #[test]
-fn a_blank_configuration_directory_names_the_working_directory_it_fell_back_to() -> Result<()> {
-    let cwd = blank_config_cwd()?;
+fn a_blank_directory_variable_means_the_platform_directory() -> Result<()> {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("first-run-blank-home");
+    fs::create_dir_all(&home)?;
 
     Command::cargo_bin("nostui")?
         .timeout(RUN_TIMEOUT)
-        .current_dir(&cwd)
+        .current_dir(&home)
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
         .env("NOSTUI_CONFIG", "")
-        .env("NOSTUI_DATA", data_dir("blank"))
-        .env("RUST_LOG", "nostui=error")
+        .env("NOSTUI_DATA", "")
+        .arg("--version")
         .assert()
-        .failure()
-        // Both halves: the path alone would hold for a failure from somewhere else that
-        // happened to echo the working directory, and this case is named after which
-        // failure it is.
-        .stderr(contains("No configuration file found in"))
-        .stderr(contains(cwd.display().to_string()));
+        .success()
+        .stdout(contains(format!(
+            "Config directory: {}\n",
+            home.join(".config/nostui").display()
+        )))
+        .stdout(contains(format!(
+            "Data directory: {}",
+            home.join(".local/share/nostui").display()
+        )));
 
     Ok(())
 }

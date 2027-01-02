@@ -3,11 +3,10 @@
 use clap::Parser;
 use color_eyre::eyre::Result;
 use nostr_sdk::prelude::*;
-use secrecy::ExposeSecret;
 use tears::Runtime;
 
 use nostui::{
-    application::config::Config,
+    application::config::{Config, Identity},
     infrastructure::cli::Cli,
     runtime::{InitFlags, TearsApp},
     utils::{initialize_logging, initialize_panic_handler},
@@ -44,17 +43,13 @@ async fn tokio_main() -> Result<()> {
     let _ = <Cli as Parser>::parse();
 
     // Load configuration
-    let config = Config::new()?;
+    let (config, identity) = Config::new()?;
 
     // Create Nostr client
-    let (client, pubkey, keys) = if config.key.expose_secret().starts_with("npub") {
-        let pubkey = PublicKey::parse(config.key.expose_secret())?;
-        (Client::new(), pubkey, None)
-    } else {
-        let keys = Keys::parse(config.key.expose_secret())
-            .or(Keys::parse(config.privatekey.expose_secret()))?;
-        let pubkey = keys.public_key();
-        (Client::new(), pubkey, Some(keys))
+    let client = Client::new();
+    let (pubkey, keys) = match identity {
+        Identity::ReadOnly(pubkey) => (pubkey, None),
+        Identity::Signer(keys) => (keys.public_key(), Some(keys)),
     };
     log::info!("Starting nostui with public key: {pubkey}");
 

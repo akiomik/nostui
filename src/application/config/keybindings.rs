@@ -1,27 +1,42 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use color_eyre::eyre::{eyre, Result};
+use config::{ConfigError, Value, ValueKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{
-    de::{Deserializer, Error},
+    de::{value::Error as ValueError, IntoDeserializer},
     Deserialize,
 };
 
+use super::written_in;
+
+/// The only screen that has keybindings.
+const HOME: &str = "Home";
+
+/// Action names v0.1.1 accepted in a configuration and nostui no longer has. The
+/// configuration it shipped binds `<Ctrl-z>` to the first, so refusing them would stop
+/// everyone who started from a copy of that file.
+///
+/// To be removed in 0.3.0, which makes them unknown actions like any other.
+const RETIRED_ACTIONS: [&str; 6] = ["Suspend", "Tick", "Render", "Resume", "Refresh", "Help"];
+
 // Screen-specific keybindings
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyBindings {
-    pub home: HashMap<Vec<KeyEvent>, Action>,
+    pub home: HashMap<KeyEvent, Action>,
 }
 
-// Raw keybindings structure for deserialization
-#[derive(Clone, Debug, Default, Deserialize)]
-struct RawKeyBindings {
-    #[serde(default)]
-    #[serde(rename = "Home")]
-    home: HashMap<String, Action>,
+/// The keybindings of one configuration, before the defaults are merged in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct UserKeyBindings {
+    bindings: KeyBindings,
+    /// Keys bound to one of [`RETIRED_ACTIONS`]. Kept apart from keys nobody mentioned: a
+    /// default on one of these would make a key that did nothing in v0.1.1 act, and `f`
+    /// and `t` publish.
+    unbound: HashSet<KeyEvent>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub enum Action {
     // Navigation
     ScrollUp,
@@ -48,25 +63,83 @@ pub enum Action {
     SubmitTextNote,
 }
 
-impl<'de> Deserialize<'de> for KeyBindings {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawKeyBindings::deserialize(deserializer)?;
+impl UserKeyBindings {
+    /// Reads the value of `keybindings`, adding what it ignores to `warnings`.
+    ///
+    /// Anything that would otherwise be dropped in silence is an error that names the
+    /// binding and the file: a screen that does not exist, keybindings under no screen,
+    /// and a sequence of keys, which nothing would ever match.
+    pub(super) fn read(value: Value, warnings: &mut Vec<String>) -> Result<Self, ConfigError> {
+        let mut read = Self::default();
 
-        // Parse Home keybindings
-        let home = raw
-            .home
-            .into_iter()
-            .map(|(key_str, action)| {
-                parse_key_sequence(&key_str)
-                    .map(|keys| (keys, action))
-                    .map_err(Error::custom)
-            })
-            .collect::<Result<HashMap<_, _>, _>>()?;
+        for (screen, value) in table("keybindings", value)? {
+            let name = format!("keybindings.{screen}");
+            if screen != HOME {
+                let problem = if matches!(value.kind, ValueKind::String(_)) {
+                    format!("is not inside a screen: move it into `keybindings.{HOME}`")
+                } else {
+                    format!("is not a screen nostui has: the only one is `{HOME}`")
+                };
+                return Err(invalid(&name, &written_in(&value), &problem));
+            }
 
-        Ok(KeyBindings { home })
+            for (raw_key, value) in table(&name, value)? {
+                let name = format!("{name}.{raw_key}");
+                let file = written_in(&value);
+                let key = parse_binding(&raw_key)
+                    .map_err(|problem| invalid(&name, &file, &problem.to_string()))?;
+                let ValueKind::String(action) = value.kind else {
+                    return Err(invalid(&name, &file, "has to be the name of an action"));
+                };
+
+                if RETIRED_ACTIONS.contains(&action.as_str()) {
+                    warnings.push(format!(
+                        "`{name}`{file} is ignored: nostui no longer has the action \
+                         `{action}`, and will refuse to start with it from 0.3.0"
+                    ));
+                    read.unbound.insert(key);
+                } else {
+                    let action = Action::deserialize(action.into_deserializer())
+                        .map_err(|e: ValueError| invalid(&name, &file, &format!("has an {e}")))?;
+                    read.bindings.home.insert(key, action);
+                }
+            }
+        }
+
+        Ok(read)
+    }
+
+    /// These keybindings, with `defaults` on the keys they say nothing about.
+    pub(super) fn over(self, defaults: Self) -> KeyBindings {
+        let mut home = defaults.bindings.home;
+        home.retain(|key, _| !self.unbound.contains(key));
+        home.extend(self.bindings.home);
+
+        KeyBindings { home }
+    }
+}
+
+fn invalid(name: &str, file: &str, problem: &str) -> ConfigError {
+    ConfigError::Message(format!("`{name}`{file} {problem}"))
+}
+
+/// Sorted, so that which error is reported, and which of two spellings of one key wins,
+/// is the same on every start.
+fn table(name: &str, value: Value) -> Result<BTreeMap<String, Value>, ConfigError> {
+    let file = written_in(&value);
+    match value.kind {
+        ValueKind::Table(table) => Ok(table.into_iter().collect()),
+        _ => Err(invalid(name, &file, "has to be a table of keybindings")),
+    }
+}
+
+/// The one key a binding names.
+fn parse_binding(raw: &str) -> Result<KeyEvent> {
+    match parse_key_sequence(raw)?.as_slice() {
+        [key] => Ok(*key),
+        _ => Err(eyre!(
+            "is a sequence of keys, which nostui does not support: bind a single key"
+        )),
     }
 }
 
@@ -146,7 +219,7 @@ fn parse_key_code_with_modifiers(raw: &str, mut modifiers: KeyModifiers) -> Resu
             }
             KeyCode::Char(c)
         }
-        _ => return Err(eyre!("Unable to parse {raw}")),
+        _ => return Err(eyre!("names a key nostui does not know: {raw}")),
     };
     Ok(KeyEvent::new(c, modifiers))
 }
@@ -214,9 +287,9 @@ pub fn key_event_to_string(key_event: &KeyEvent) -> String {
     key
 }
 
-pub fn parse_key_sequence(raw: &str) -> Result<Vec<KeyEvent>> {
+fn parse_key_sequence(raw: &str) -> Result<Vec<KeyEvent>> {
     if raw.chars().filter(|c| *c == '>').count() != raw.chars().filter(|c| *c == '<').count() {
-        return Err(eyre!("Unable to parse `{raw}`"));
+        return Err(eyre!("has a `<` or `>` without its pair"));
     }
     let raw = if !raw.contains("><") {
         let raw = raw.strip_prefix('<').unwrap_or(raw);
