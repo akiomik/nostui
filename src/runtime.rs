@@ -1122,7 +1122,7 @@ mod tests {
         };
         let after = |action| -> Result<Shown> {
             let mut app = app_in_the_middle_of_everything(&author)?;
-            app.config.keybindings.home.insert(vec![key], action);
+            app.config.keybindings.home.insert(key, action);
             let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
             Ok(shown(&app))
         };
@@ -1182,10 +1182,7 @@ mod tests {
         for (action, tabs) in [(KeyAction::PrevTab, 3), (KeyAction::CloseCurrentTab, 2)] {
             let mut app = app_in_the_middle_of_everything(&author)?;
             let _ = app.state.select_tab(2);
-            app.config
-                .keybindings
-                .home
-                .insert(vec![key], action.clone());
+            app.config.keybindings.home.insert(key, action.clone());
             let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
             let after = shown(&app);
             assert_eq!(

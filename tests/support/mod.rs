@@ -236,8 +236,13 @@ impl Nostui {
         }
     }
 
+    /// What nostui has logged so far.
+    pub fn log(&self) -> String {
+        fs::read_to_string(self.directory.join("nostui.log")).unwrap_or_default()
+    }
+
     fn fail(&self, what: &str) -> ! {
-        let log = fs::read_to_string(self.directory.join("nostui.log")).unwrap_or_default();
+        let log = self.log();
         panic!(
             "waited {DEADLINE:?} for {what}\n--- screen\n{}\n--- log\n{log}",
             self.screen()
@@ -356,6 +361,30 @@ impl World {
 
     pub fn config_with_key(&self, key: &str) -> String {
         format!(r#"{{"key": "{key}", "relays": ["{}"]}}"#, self.url)
+    }
+
+    /// The configuration of somebody who copied the one v0.1.1 shipped, added what it
+    /// left out, and gave `f` an action nostui no longer has.
+    pub fn v0_1_1_config(&self) -> String {
+        let Ok(nsec) = self.me.secret_key().to_bech32();
+        format!(
+            r#"{{
+                "privatekey": "{nsec}",
+                "relays": ["{}"],
+                "styles": {{"Home": {{"name": "bold red"}}}},
+                "keybindings": {{"Home": {{
+                    "<up>": "ScrollUp", "<k>": "ScrollUp",
+                    "<down>": "ScrollDown", "<j>": "ScrollDown",
+                    "<home>": "ScrollToTop", "<g>": "ScrollToTop",
+                    "<end>": "ScrollToBottom", "<Shift-g>": "ScrollToBottom",
+                    "<f>": "Refresh", "<t>": "Repost", "<esc>": "Unselect",
+                    "<q>": "Quit", "<Ctrl-d>": "Quit", "<Ctrl-c>": "Quit",
+                    "<Ctrl-z>": "Suspend", "<n>": "NewTextNote",
+                    "<r>": "ReplyTextNote", "<Ctrl-p>": "SubmitTextNote"
+                }}}}
+            }}"#,
+            self.url
+        )
     }
 
     /// Put an event on the relay, dated `age` seconds ago.

@@ -31,6 +31,7 @@ use support::{Nostui, World};
 const CTRL_C: &str = "\x03";
 const CTRL_P: &str = "\x10";
 const CTRL_W: &str = "\x17";
+const CTRL_Z: &str = "\x1a";
 const ESC: &str = "\x1b";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -289,6 +290,74 @@ async fn a_resized_terminal_is_redrawn_to_its_new_size() -> Result<()> {
             .is_some_and(|row| row.contains("[Home]"))
             && screen.contains("an earlier note")
     });
+
+    Ok(())
+}
+
+/// The keys whose action is gone are pressed before one that publishes, and all three go
+/// down one queue: a reaction from `f`, its default now, would be on the relay by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_v0_1_1_configuration_signs_in_and_its_retired_keys_do_nothing() -> Result<()> {
+    let world = World::new().await?;
+    let target = world.note(&world.me, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.v0_1_1_config())?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.select_newest()?;
+    nostui.press("f")?;
+    nostui.press(CTRL_Z)?;
+    nostui.press("t")?;
+    nostui.wait_for_text("[Reposted]");
+
+    let reposts = world.events_by_me(Kind::Repost).await?;
+    let reposted: Vec<EventId> = reposts
+        .iter()
+        .flat_map(|repost| repost.tags.event_ids())
+        .collect();
+    assert_eq!(reposted, [target.id]);
+    assert_eq!(world.events_by_me(Kind::Reaction).await?.len(), 0);
+
+    let log = nostui.log();
+    for ignored in ["`privatekey`", "`styles`", "`Suspend`", "`Refresh`"] {
+        assert!(
+            log.lines()
+                .any(|line| line.contains("WARN") && line.contains(ignored)),
+            "no warning about {ignored} in: {log}"
+        );
+    }
+
+    Ok(())
+}
+
+/// Each of these once started nostui with the setting dropped, or as another account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configuration_that_would_be_misread_is_refused_before_the_screen_is_taken() -> Result<()>
+{
+    let world = World::new().await?;
+    let Ok(nsec) = world.me.secret_key().to_bech32();
+
+    for (setting, problem) in [
+        (
+            r#""key": "KEY", "keybindings": {"Home": {"<z><x>": "Quit"}}"#,
+            "`keybindings.Home.<z><x>`",
+        ),
+        (
+            r#""key": "KEY", "keybindings": {"<z>": "Quit"}"#,
+            "`keybindings.<z>`",
+        ),
+        (
+            r#""key": "nsec1typo", "privatekey": "KEY""#,
+            "`key` is not a valid nsec or npub",
+        ),
+    ] {
+        let mut nostui = Nostui::start(&format!("{{{}}}", setting.replace("KEY", &nsec)))?;
+
+        assert!(!nostui.wait_for_exit()?.success(), "{setting}");
+        let screen = nostui.screen();
+        assert!(screen.contains(problem), "{setting}\n{screen}");
+        assert!(!screen.contains(&nsec), "the key is on the screen");
+        assert!(!nostui.holds_the_terminal(), "{setting}");
+    }
 
     Ok(())
 }
