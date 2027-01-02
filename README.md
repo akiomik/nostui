@@ -141,6 +141,11 @@ The following actions are available:
 | `NextTab`          | Switch to the next tab               |
 | `Quit`             | Quit the application                 |
 
+## Changelog
+
+[CHANGELOG.md](CHANGELOG.md) has what changed in each release, and
+[docs/MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) what an upgrade needs from you.
+
 ## Architecture
 
 For how the codebase is organised — the layers, their dependency direction, and

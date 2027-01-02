@@ -36,6 +36,30 @@ docs: a stopped media source is restarted by the next message, not never
 
 Pull request titles take the same shape. Nothing verifies any of this.
 
+## The changelog
+
+`CHANGELOG.md` follows [Keep a Changelog][kac]. Write the entry by hand, under
+`## [Unreleased]`, in the same pull request as the change.
+
+An entry goes in when the change reaches someone who runs nostui: what it shows
+or does, its configuration, keys and command line, the released binaries, or the
+Rust version needed to build it. Refactoring, tests, CI and documentation do not
+get one, and neither does a dependency update, unless it changed what nostui
+does. A defect that no release carried needs none either, so read the section
+before adding to it: a change to something still unreleased edits the entry that
+is there.
+
+Say what changed for that person, as a commit summary would: the claim, not the
+file. Open the entry with `**Breaking:**` when an upgrade can need something from
+them, and put what to do in [docs/MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md)
+rather than here. When something is deprecated, the entry names the release that
+removes it.
+
+The pull request that bumps the version renames `## [Unreleased]` to
+`## [X.Y.Z] - YYYY-MM-DD` and opens an empty one above it. At the bottom it adds
+`[X.Y.Z]`, pointing at `releases/tag/vX.Y.Z`, and repoints `[unreleased]` at
+`compare/vX.Y.Z...HEAD`.
+
 ## Tests
 
 Tests live in a `mod tests` at the end of the file they exercise, the one
@@ -134,3 +158,4 @@ there is better than a contrivance that buys the percentage back. Say in the
 pull request which of the two it was.
 
 [cc]: https://www.conventionalcommits.org/en/v1.0.0/
+[kac]: https://keepachangelog.com/en/1.1.0/

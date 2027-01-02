@@ -140,6 +140,17 @@ Nothing about nostui's responsiveness depended on this value. Input, relay event
 
 ---
 
+#### Changed: `Ctrl-c` and `Ctrl-d` do not quit while you are writing a note
+
+**What changed:**
+- While the note input is open, both keys go to the text. In v0.1.1 they quit nostui, as did `q`, and the note was lost
+
+**Migration steps:**
+
+Press `Esc` to close the input first, then quit.
+
+---
+
 #### Changed: `--version` no longer includes the commit
 
 **What changed:**
