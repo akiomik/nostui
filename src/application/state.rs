@@ -14,7 +14,7 @@ use crate::{
         editor::{Draft, Editor, Message as EditorMessage},
         nostr::{Message as NostrMessage, Nostr, NostrOutcome},
         nostr_gateway::{CommandError, Connections, NostrCommand, PublishId},
-        status_bar::{Message, StatusBar},
+        status_bar::{Line, Message, Source, Standing, StatusBar},
         timeline::{
             tab::TimelineOutcome, text_note::TextNote, Message as TimelineMessage, Timeline,
         },
@@ -58,6 +58,10 @@ pub struct AppState<'a> {
     pub config: ConfigState,
     pub status_bar: StatusBar,
     pub startup: Startup,
+    /// Feeds whose first event has not come, and that no one has said has none.
+    loading: HashSet<FeedKind>,
+    /// The subscription each feed asked for its older notes with, until it is answered.
+    loading_more: HashMap<FeedKind, SubscriptionId>,
     /// Sender for dispatching commands to the Nostr subscription worker.
     /// Owned here (not in `model::nostr`) so the application layer performs the
     /// I/O while `model` stays side-effect free; set once the worker is ready.
@@ -82,11 +86,12 @@ pub struct AppState<'a> {
 
 /// Status-bar label for the now-playing line.
 ///
-/// Deliberately not a [`PublishKind`]: it names what is playing, not what a relay took.
-/// Borrowing the past-tense vocabulary would make an unconfirmed line read exactly like a
-/// confirmed one, which is the ambiguity the rest of this removes. #521 covers whether
-/// the wording itself should change.
-const NOW_PLAYING_LABEL: &str = "Music";
+/// What is playing, and not what a relay took: nostui does not say whether the broadcast
+/// was accepted, and must not seem to (#521).
+const NOW_PLAYING_LABEL: &str = "Playing";
+
+/// Status-bar label for what goes wrong in watching the media players.
+const MEDIA_LABEL: &str = "Music";
 
 /// What the user is publishing, which decides how the status bar names it.
 ///
@@ -223,8 +228,7 @@ impl<'a> AppState<'a> {
 
                 if current_loading_more_state == Some(true) && new_loading_more_state == Some(false)
                 {
-                    let tab_title = self.active_tab_title();
-                    self.set_status(tab_title, "loaded more");
+                    self.report_on_feed(feed, Standing::Notice, "loaded more");
                 }
 
                 Command::none()
@@ -279,14 +283,14 @@ impl<'a> AppState<'a> {
 
             let outcome = self
                 .nostr
-                .update(NostrMessage::SubscriptionRequested { feed });
+                .update(NostrMessage::SubscriptionRequested { feed: feed.clone() });
             let _ = self.dispatch_nostr(outcome);
 
-            self.set_status("Mention", "loading...");
+            self.start_loading(feed);
         } else {
             log::error!("Failed to create mention timeline");
 
-            self.set_status_error("Mention", "failed to open tab");
+            self.report_failure(Source::Feed(feed), "Mention", "failed to open tab");
         }
 
         Command::none()
@@ -317,14 +321,14 @@ impl<'a> AppState<'a> {
 
             let outcome = self
                 .nostr
-                .update(NostrMessage::SubscriptionRequested { feed });
+                .update(NostrMessage::SubscriptionRequested { feed: feed.clone() });
             let _ = self.dispatch_nostr(outcome);
 
-            self.set_status(author_npub, "loading...");
+            self.start_loading(feed);
         } else {
             log::error!("Failed to create author timeline");
 
-            self.set_status_error(author_npub, "failed to open tab");
+            self.report_failure(Source::Feed(feed), author_npub, "failed to open tab");
         }
 
         Command::none()
@@ -343,6 +347,9 @@ impl<'a> AppState<'a> {
         let _ = self.timeline.update(TimelineMessage::TabRemoved {
             index: current_index,
         });
+
+        self.loading.remove(&feed);
+        self.loading_more.remove(&feed);
 
         // Unsubscribe the subscriptions associated with the closed tab.
         let outcome = self.nostr.update(NostrMessage::SubscriptionClosed { feed });
@@ -375,25 +382,37 @@ impl<'a> AppState<'a> {
     ) -> Command<AppMsg> {
         let Some(note) = self.timeline.selected_note() else {
             // Redrawing, despite this arm doing nothing itself: `handle_timeline_msg`
-            // clears the status bar before dispatching here, so by the time there is
+            // may have cleared the status bar before dispatching here, so by the time there is
             // nothing to submit the pass has already changed what is on screen.
             return Command::none();
         };
 
         let note_id = note.bech32_id();
         let event_builder = build(note);
+        self.status_bar.update(Message::Dismissed);
 
-        // Said again rather than left alone, because `handle_timeline_msg` has cleared it.
+        // Said again rather than left alone, because it has just been dismissed.
         if self.accepted_engagements.contains(&(kind, note_id.clone())) {
-            self.set_status(kind.settled_label(), note_id);
+            self.write_status(
+                Source::Application,
+                Standing::Confirmation,
+                kind.settled_label(),
+                note_id,
+            );
             return Command::none();
         }
-        if self
+        let pending = self
             .pending_publishes
-            .values()
-            .any(|pending| pending.kind == kind && pending.message == note_id)
-        {
-            self.set_status(PENDING_LABEL, note_id);
+            .iter()
+            .find(|(_, pending)| pending.kind == kind && pending.message == note_id)
+            .map(|(id, _)| *id);
+        if let Some(id) = pending {
+            self.write_status(
+                Source::Publish(id),
+                Standing::Progress,
+                PENDING_LABEL,
+                note_id,
+            );
             return Command::none();
         }
 
@@ -445,6 +464,7 @@ impl<'a> AppState<'a> {
             return Command::none().without_redraw();
         }
 
+        self.status_bar.update(Message::Dismissed);
         let content = self.editor.get_content();
 
         // One decision, two products. The name the bar gives this publish and the tags
@@ -491,7 +511,7 @@ impl<'a> AppState<'a> {
             let subject = kind.subject();
 
             log::warn!("Refusing to publish a blank draft ({subject})");
-            self.set_status_error(subject, "nothing to post");
+            self.report_failure(Source::Application, subject, "nothing to post");
             return Command::none();
         }
 
@@ -521,20 +541,18 @@ impl<'a> AppState<'a> {
     /// would take the indicator away from anyone in read-only mode, and from anyone
     /// whose track changes before the worker is ready.
     pub fn publish_music_status(&mut self, track: Track) -> Command<AppMsg> {
-        // Nothing was shown and nothing was sent, so this event needs no repaint. Not a
-        // claim that the bar is then right: a rejected track arriving after a valid one
-        // leaves the earlier `NOW_PLAYING_LABEL` line standing, along with the relay
-        // status it published. Repainting would only draw that same stale text again — what to
-        // do about superseding it is #521's.
-        //
-        // Not a rare path either: `MusicStatus::new` also rejects a track with no
-        // duration, and radio and live streams routinely report none while changing
-        // metadata as they play.
+        // Radio and live streams routinely report no duration, which a status needs. The
+        // line goes, since it names a track that is over.
         let Some(status) = MusicStatus::new(track) else {
-            return Command::none().without_redraw();
+            return self.clear_now_playing();
         };
 
-        self.set_status(NOW_PLAYING_LABEL, status.content());
+        self.write_status(
+            Source::NowPlaying,
+            Standing::Notice,
+            NOW_PLAYING_LABEL,
+            status.content(),
+        );
 
         // Broadcasting needs a key to sign with. Without one every send fails in the
         // worker, and #521 keeps that off the bar — so it would be a guaranteed failure,
@@ -548,7 +566,7 @@ impl<'a> AppState<'a> {
         // track change, not by them, and there is nothing for them to do about a relay
         // refusing it. Routing it through the pending path would put an error on the bar
         // on every track change — many relays reject kind 30315 — for something they
-        // never asked for. Whether the line should say more than "playing" is #521.
+        // never asked for. So the line says what is playing, and nothing of the broadcast (#521).
         let outcome = self.nostr.update(NostrMessage::EventSubmitted {
             id: None,
             event_builder: status.live_status_builder(),
@@ -558,38 +576,76 @@ impl<'a> AppState<'a> {
         Command::none()
     }
 
+    /// Take the now-playing line away: nothing is playing, or not what it says.
+    pub fn clear_now_playing(&mut self) -> Command<AppMsg> {
+        let before = self.status_bar.clone();
+        self.status_bar
+            .update(Message::Withdrawn(Source::NowPlaying));
+
+        if self.status_bar == before {
+            return Command::none().without_redraw();
+        }
+        Command::none()
+    }
+
     /// Say that the now-playing line will not change again until nostui is restarted.
     ///
     /// Shown, unlike a relay refusing the status (#521), because there is something to do
     /// about it, and because nothing else would ever say so.
     pub fn report_media_stopped(&mut self, error: &MediaSourceError) -> Command<AppMsg> {
         log::error!("media source stopped: {error}");
-        self.set_status_error(
-            NOW_PLAYING_LABEL,
+        self.report_failure(
+            Source::NowPlaying,
+            MEDIA_LABEL,
             format!("stopped watching media players: {error}"),
         );
         Command::none()
     }
 
-    /// Title of the currently active tab, resolved against known profiles.
-    fn active_tab_title(&self) -> String {
-        self.timeline.active_tab().tab_title(self.user.profiles())
+    fn write_status(
+        &mut self,
+        source: Source,
+        standing: Standing,
+        label: impl Into<String>,
+        text: impl Into<String>,
+    ) {
+        self.status_bar.update(Message::Written(Line {
+            source,
+            standing,
+            label: label.into(),
+            text: text.into(),
+        }));
     }
 
-    /// Show a status message in the status bar.
-    fn set_status(&mut self, label: impl Into<String>, message: impl Into<String>) {
-        self.status_bar.update(Message::MessageChanged {
-            label: label.into(),
-            message: message.into(),
-        });
+    fn report_failure(
+        &mut self,
+        source: Source,
+        label: impl Into<String>,
+        text: impl Into<String>,
+    ) {
+        self.write_status(source, Standing::Failure, label, text);
     }
 
-    /// Show an error message in the status bar.
-    fn set_status_error(&mut self, label: impl Into<String>, message: impl Into<String>) {
-        self.status_bar.update(Message::ErrorMessageChanged {
-            label: label.into(),
-            message: message.into(),
-        });
+    /// Say what a feed is doing, if it is the one on the screen.
+    fn report_on_feed(&mut self, feed: &FeedKind, standing: Standing, text: &str) {
+        let tab = self.timeline.active_tab();
+        if tab.feed() != feed {
+            return;
+        }
+        let title = tab.tab_title(self.user.profiles());
+        self.write_status(Source::Feed(feed.clone()), standing, title, text);
+    }
+
+    fn start_loading(&mut self, feed: FeedKind) {
+        self.report_on_feed(&feed, Standing::Progress, "loading...");
+        self.loading.insert(feed);
+    }
+
+    /// The first event of a feed is there, or the relays have said that there is none.
+    fn finish_loading(&mut self, feed: &FeedKind) {
+        if self.loading.remove(feed) {
+            self.report_on_feed(feed, Standing::Notice, "loaded");
+        }
     }
 
     /// Dispatch a [`NostrOutcome`] produced by `model::nostr` to the worker.
@@ -690,7 +746,12 @@ impl<'a> AppState<'a> {
                 draft,
             },
         );
-        self.set_status(PENDING_LABEL, message);
+        self.write_status(
+            Source::Publish(id),
+            Standing::Progress,
+            PENDING_LABEL,
+            message,
+        );
 
         id
     }
@@ -704,6 +765,7 @@ impl<'a> AppState<'a> {
     /// bar are the same values the log line is built from (#571).
     fn report_publish_failure(
         &mut self,
+        id: PublishId,
         kind: PublishKind,
         failure: PublishFailure,
         cause: &str,
@@ -720,7 +782,7 @@ impl<'a> AppState<'a> {
         let subject = kind.subject();
 
         log::error!("Publish {} ({subject}): {detail}", failure.label());
-        self.set_status_error(subject, detail);
+        self.report_failure(Source::Publish(id), subject, detail);
     }
 
     /// Settle the publish this outcome belongs to.
@@ -738,18 +800,18 @@ impl<'a> AppState<'a> {
             return Command::none();
         };
 
-        // Both arms write the bar whatever is on it. An answer can arrive a full ack
-        // timeout after the submit, so this can land over a status the user has caused
-        // since — a tab they opened while waiting. Deciding who may write over whom is
-        // #516; doing it here would be the arbitration policy growing a case at a time,
-        // which is what that issue exists to stop.
         match result {
             Ok(()) => {
                 if matches!(pending.kind, PublishKind::Reaction | PublishKind::Repost) {
                     self.accepted_engagements
                         .insert((pending.kind, pending.message.clone()));
                 }
-                self.set_status(pending.kind.settled_label(), pending.message);
+                self.write_status(
+                    Source::Publish(id),
+                    Standing::Confirmation,
+                    pending.kind.settled_label(),
+                    pending.message,
+                );
             }
             Err(reason) => {
                 let cause = match pending.draft {
@@ -762,6 +824,7 @@ impl<'a> AppState<'a> {
                     None => reason,
                 };
                 self.report_publish_failure(
+                    id,
                     pending.kind,
                     PublishFailure::Reported,
                     &cause,
@@ -793,6 +856,7 @@ impl<'a> AppState<'a> {
         };
 
         self.report_publish_failure(
+            id,
             pending.kind,
             PublishFailure::NotDispatched,
             cause,
@@ -808,11 +872,10 @@ impl<'a> AppState<'a> {
     ) -> Command<AppMsg> {
         log::info!("NostrEvents subscription ready");
 
-        let tab_title = self.active_tab_title();
         self.command_sender = Some(command_sender);
         let outcome = self.nostr.update(NostrMessage::ConnectionReady);
         let _ = self.dispatch_nostr(outcome);
-        self.set_status(tab_title, "loading...");
+        self.start_loading(FeedKind::Home);
 
         Command::none()
     }
@@ -827,18 +890,12 @@ impl<'a> AppState<'a> {
 
     /// Route an incoming relay event to the tab that owns its subscription.
     ///
-    /// While still starting up, the first event flips the status to "loaded".
-    /// Events whose subscription is not tracked by any tab are ignored.
+    /// The first event of a feed ends its "loading...". Events whose subscription is not tracked by any tab are ignored.
     pub fn route_relay_event(
         &mut self,
         subscription_id: &SubscriptionId,
         event: Event,
     ) -> Command<AppMsg> {
-        if self.startup.is_in_progress() {
-            let tab_title = self.active_tab_title();
-            self.set_status(tab_title, "loaded");
-        }
-
         let Some(feed) = self
             .nostr
             .find_tab_by_subscription(subscription_id)
@@ -853,7 +910,33 @@ impl<'a> AppState<'a> {
             event.kind
         );
 
+        self.finish_loading(&feed);
         self.process_nostr_event_for_tab(event, &feed)
+    }
+
+    /// Every connected relay has sent what it had for this subscription.
+    pub fn subscription_answered(&mut self, subscription_id: &SubscriptionId) -> Command<AppMsg> {
+        let Some(feed) = self
+            .nostr
+            .find_tab_by_subscription(subscription_id)
+            .cloned()
+        else {
+            return Command::none().without_redraw();
+        };
+
+        // Also when nothing came: an account with no notes is not one still starting up.
+        self.startup.mark_completed();
+        self.finish_loading(&feed);
+
+        if self.loading_more.get(&feed) == Some(subscription_id) {
+            self.loading_more.remove(&feed);
+            // Still waiting for one, which another relay may yet have once it is back.
+            if self.timeline.is_loading_more_for_feed(&feed) == Some(true) {
+                self.report_on_feed(&feed, Standing::Notice, "no older notes found");
+            }
+        }
+
+        Command::none()
     }
 
     /// Request older events for the active tab, paginating before its oldest
@@ -867,14 +950,13 @@ impl<'a> AppState<'a> {
         };
 
         let feed = self.timeline.active_tab().feed().clone();
-        let tab_title = self.active_tab_title();
-
-        let outcome = self
-            .nostr
-            .update(NostrMessage::HistoryRequested { feed, since });
+        let outcome = self.nostr.update(NostrMessage::HistoryRequested {
+            feed: feed.clone(),
+            since,
+        });
         let _ = self.dispatch_nostr(outcome);
 
-        self.set_status(tab_title, "loading more...");
+        self.report_on_feed(&feed, Standing::Progress, "loading more...");
 
         Command::none()
     }
@@ -885,16 +967,22 @@ impl<'a> AppState<'a> {
     // a sub-state directly; all state changes flow through `AppState`. Read-only
     // access (used by the view) is intentionally left to the public fields.
 
-    /// Clear the current status message.
-    pub fn clear_status_message(&mut self) -> Command<AppMsg> {
-        self.status_bar.update(Message::MessageCleared);
+    /// Clear the status message, unless it is a failure.
+    pub fn move_on_from_status(&mut self) -> Command<AppMsg> {
+        self.status_bar.update(Message::MovedOn);
+        Command::none()
+    }
+
+    /// Clear the status message, whatever it is.
+    pub fn dismiss_status(&mut self) -> Command<AppMsg> {
+        self.status_bar.update(Message::Dismissed);
         Command::none()
     }
 
     /// Show a system-level error in the status bar.
     pub fn show_error(&mut self, error: String) -> Command<AppMsg> {
         log::error!("{error}");
-        self.set_status_error("System", error);
+        self.report_failure(Source::Application, "System", error);
         Command::none()
     }
 
@@ -999,6 +1087,11 @@ impl<'a> AppState<'a> {
         subscription_id: SubscriptionId,
     ) -> Command<AppMsg> {
         log::info!("Subscription created for {feed:?}: {subscription_id:?}");
+        // Asked for after every subscription the feed had, so this is the one.
+        if self.timeline.is_loading_more_for_feed(&feed) == Some(true) {
+            self.loading_more
+                .insert(feed.clone(), subscription_id.clone());
+        }
         let outcome = self.nostr.update(NostrMessage::SubscriptionCreated {
             feed,
             sub_id: subscription_id,
@@ -1018,7 +1111,8 @@ impl<'a> AppState<'a> {
             .update(TimelineMessage::FeedRestarted { feed: feed.clone() });
         let outcome = self.nostr.update(NostrMessage::SubscriptionClosed { feed });
         let _ = self.dispatch_nostr(outcome);
-        self.set_status("Home", "loaded");
+        self.loading_more.remove(&FeedKind::Home);
+        self.write_status(Source::ContactList, Standing::Notice, "Home", "loaded");
         Command::none()
     }
 
@@ -1026,7 +1120,9 @@ impl<'a> AppState<'a> {
     pub fn notify_contact_list_missing(&mut self) -> Command<AppMsg> {
         log::warn!("No relay has sent the contact list; the home feed has only own notes");
         self.startup.mark_completed();
-        self.set_status_error(
+        self.loading.remove(&FeedKind::Home);
+        self.report_failure(
+            Source::ContactList,
             "Home",
             "the people you follow are not known yet, showing only your notes",
         );
@@ -1036,13 +1132,13 @@ impl<'a> AppState<'a> {
     /// Show that the Nostr subscription was shut down.
     pub fn notify_subscription_shutdown(&mut self) -> Command<AppMsg> {
         log::info!("Nostr subscription shut down");
-        self.set_status("Nostr", "disconnected");
+        self.report_failure(Source::Application, "Nostr", "disconnected");
         Command::none()
     }
 
     /// Show a Nostr subscription error in the status bar.
     pub fn notify_subscription_error(&mut self, error: CommandError) -> Command<AppMsg> {
-        self.set_status_error("Nostr", format!("{error:?}"));
+        self.report_failure(Source::Application, "Nostr", format!("{error:?}"));
         Command::none()
     }
 }
@@ -1183,7 +1279,10 @@ mod tests {
         let event2 = create_text_note(&keys, "older", Timestamp::from(500))?;
         let _ = state.process_nostr_event_for_tab(event2, &FeedKind::Home);
 
-        assert_eq!(state.status_bar.message(), Some("[Home] loaded more"));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Home] loaded more")
+        );
         assert_eq!(
             state.timeline.is_loading_more_for_feed(&FeedKind::Home),
             Some(false)
@@ -1225,7 +1324,7 @@ mod tests {
         let _ = state.process_nostr_event_for_tab(event2, &user_tab);
 
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[{}] loaded more", shorten_npub(author_npub)).as_ref())
         );
         assert_eq!(
@@ -1311,6 +1410,7 @@ mod tests {
         let mut state = AppState::new(Keys::generate().public_key());
         let author_pubkey = Keys::generate().public_key();
         let Ok(author_npub) = author_pubkey.to_bech32();
+        let title = shorten_npub(author_npub);
         let feed = FeedKind::Author(author_pubkey);
 
         let _ = state.open_author_timeline(author_pubkey);
@@ -1319,8 +1419,8 @@ mod tests {
         assert_eq!(state.timeline.tabs().len(), 2);
         assert_eq!(state.timeline.active_tab().feed(), &feed);
         assert_eq!(
-            state.status_bar.message(),
-            Some(format!("[{author_npub}] loading...").as_str())
+            state.status_bar.message().as_deref(),
+            Some(format!("[{title}] loading...").as_str())
         );
     }
 
@@ -1355,7 +1455,10 @@ mod tests {
         // A new mention tab is created, focused, and a loading status is shown.
         assert_eq!(state.timeline.tabs().len(), 2);
         assert_eq!(state.timeline.active_tab().feed(), &feed);
-        assert_eq!(state.status_bar.message(), Some("[Mention] loading..."));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Mention] loading...")
+        );
     }
 
     #[test]
@@ -1410,14 +1513,14 @@ mod tests {
 
         // Handed to the worker; no relay has answered yet.
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[Sending] {note1}").as_str())
         );
 
         let _ = state.resolve_publish(id, Ok(()));
 
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[Reacted] {note1}").as_str())
         );
 
@@ -1439,14 +1542,14 @@ mod tests {
 
         // Handed to the worker; no relay has answered yet.
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[Sending] {note1}").as_str())
         );
 
         let _ = state.resolve_publish(id, Ok(()));
 
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[Reposted] {note1}").as_str())
         );
 
@@ -1499,12 +1602,12 @@ mod tests {
         let id = only_pending(&state);
 
         // The editor closes, but nothing is posted until a relay says so.
-        assert_eq!(state.status_bar.message(), Some("[Sending] hi"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Sending] hi"));
         assert!(!state.editor.is_active());
 
         let _ = state.resolve_publish(id, Ok(()));
 
-        assert_eq!(state.status_bar.message(), Some("[Posted] hi"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Posted] hi"));
     }
 
     /// #540: an empty note is an event the relays keep and nobody can read.
@@ -1518,7 +1621,7 @@ mod tests {
 
         assert!(state.pending_publishes.is_empty(), "nothing was published");
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some("[ERR: Note] nothing to post")
         );
         assert!(state.editor.is_active(), "the composer stays open");
@@ -1558,7 +1661,7 @@ mod tests {
                 "{keys:?} should have published nothing"
             );
             assert_eq!(
-                state.status_bar.message(),
+                state.status_bar.message().as_deref(),
                 Some("[ERR: Note] nothing to post")
             );
             assert!(state.editor.is_active(), "the composer stays open");
@@ -1592,7 +1695,10 @@ mod tests {
             .expect("the builder should sign");
 
         assert_eq!(event.content, " hi ");
-        assert_eq!(state.status_bar.message(), Some("[Sending]  hi "));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Sending]  hi ")
+        );
     }
 
     /// #538: a submission that arrives after the one that closed the composer publishes
@@ -1619,7 +1725,7 @@ mod tests {
             id,
             "the second submission published nothing"
         );
-        assert_eq!(state.status_bar.message(), Some("[Sending] h"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Sending] h"));
     }
 
     /// The draft is still in the buffer here, unlike after a submission.
@@ -1658,12 +1764,12 @@ mod tests {
         let _ = state.submit_note();
         let id = only_pending(&state);
 
-        assert_eq!(state.status_bar.message(), Some("[Sending] y"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Sending] y"));
         assert!(!state.editor.is_active());
 
         let _ = state.resolve_publish(id, Ok(()));
 
-        assert_eq!(state.status_bar.message(), Some("[Replied] y"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Replied] y"));
 
         Ok(())
     }
@@ -1676,7 +1782,10 @@ mod tests {
 
         // Not tracked as a publish: a track change is not something the user did, so the
         // line reports what nostui attempted, as it always has (#521).
-        assert_eq!(state.status_bar.message(), Some("[Music] Song - Artist"));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Playing] Song - Artist")
+        );
         assert!(state.pending_publishes.is_empty());
     }
 
@@ -1700,7 +1809,7 @@ mod tests {
         assert!(state.editor.is_active());
         assert_eq!(state.editor.get_content(), "h");
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some("[ERR: Note] read-only mode (h)")
         );
 
@@ -1726,7 +1835,10 @@ mod tests {
 
         // The indicator is not a casualty of that. It says what is playing, which is as
         // true without a signing key as with one.
-        assert_eq!(state.status_bar.message(), Some("[Music] Song - Artist"));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Playing] Song - Artist")
+        );
     }
 
     #[test]
@@ -1739,7 +1851,10 @@ mod tests {
         // The line says what is playing, which is true either way. Tying it to the
         // broadcast would take the indicator away whenever a track changes before the
         // worker is ready — likely at startup, since the two come up independently.
-        assert_eq!(state.status_bar.message(), Some("[Music] Song - Artist"));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Playing] Song - Artist")
+        );
         assert!(state.pending_publishes.is_empty());
     }
 
@@ -1761,13 +1876,16 @@ mod tests {
         let _ = state.on_connection_ready(tx);
 
         assert!(state.nostr.is_ready());
-        assert_eq!(state.status_bar.message(), Some("[Home] loading..."));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Home] loading...")
+        );
     }
 
     #[test]
     fn route_relay_event_routes_to_owning_tab() -> Result<()> {
         let keys = Keys::generate();
-        let mut state = AppState::new(keys.public_key());
+        let (mut state, _rx) = connected_state();
 
         // Associate a subscription with the Home tab.
         let sub_id = SubscriptionId::new("home_sub");
@@ -1782,9 +1900,96 @@ mod tests {
         // The event is routed to the Home tab, and the first event ends startup.
         assert_eq!(state.timeline.len(), 1);
         assert!(!state.startup.is_in_progress());
-        assert_eq!(state.status_bar.message(), Some("[Home] loaded"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Home] loaded"));
 
         Ok(())
+    }
+
+    /// An account with no notes: nothing will ever come to say that it is loaded.
+    #[test]
+    fn a_feed_the_relays_have_nothing_for_is_loaded_and_ends_startup() {
+        let (mut state, _rx) = connected_state();
+        let home = SubscriptionId::new("home");
+        let _ = state.track_subscription_created(FeedKind::Home, home.clone());
+
+        let _ = state.subscription_answered(&home);
+
+        assert!(!state.startup.is_in_progress());
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Home] loaded"));
+    }
+
+    #[test]
+    fn a_feed_that_is_not_on_the_screen_says_nothing() {
+        let (mut state, _rx) = connected_state();
+        let home = SubscriptionId::new("home");
+        let _ = state.track_subscription_created(FeedKind::Home, home.clone());
+        let _ = state.open_mention_timeline();
+
+        let _ = state.subscription_answered(&home);
+
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Mention] loading...")
+        );
+    }
+
+    #[test]
+    fn asking_for_older_notes_ends_even_if_there_are_none() -> Result<()> {
+        let (mut state, _rx) = connected_state();
+        let (home, older) = (SubscriptionId::new("home"), SubscriptionId::new("older"));
+        let _ = state.track_subscription_created(FeedKind::Home, home.clone());
+        let note = create_text_note(&Keys::generate(), "only", Timestamp::from(1000))?;
+        let _ = state.route_relay_event(&home, note);
+        let _ = state.select_last_note();
+        let _ = state.scroll_down();
+        let _ = state.track_subscription_created(FeedKind::Home, older.clone());
+
+        // A relay slow to answer what was asked at the start says nothing of this.
+        let _ = state.subscription_answered(&home);
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Home] loading more...")
+        );
+
+        let _ = state.subscription_answered(&older);
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Home] no older notes found")
+        );
+
+        Ok(())
+    }
+
+    /// What arrives by itself, and the keys that only look around.
+    #[test]
+    fn a_failure_outlasts_what_nobody_did_about_it() -> Result<()> {
+        let (mut state, _rx, id, note_id) = state_with_a_pending_reaction();
+        let _ = state.resolve_publish(id, Err(String::from("refused")));
+        let failure = format!("[ERR: Reaction] refused ({note_id})");
+
+        let _ = state.publish_music_status(create_track("Song"));
+        let _ = state.open_mention_timeline();
+        let _ = state.move_on_from_status();
+
+        assert_eq!(state.status_bar.message(), Some(failure));
+
+        let _ = state.dismiss_status();
+        assert_eq!(state.status_bar.message(), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn trying_again_takes_the_failure_away() {
+        let (mut state, _rx, id, note_id) = state_with_a_pending_reaction();
+        let _ = state.resolve_publish(id, Err(String::from("refused")));
+
+        let _ = state.react_to_selected();
+
+        assert_eq!(
+            state.status_bar.message(),
+            Some(format!("[Sending] {note_id}"))
+        );
     }
 
     #[test]
@@ -1807,7 +2012,10 @@ mod tests {
 
         let _ = state.load_more_timeline();
 
-        assert_eq!(state.status_bar.message(), Some("[Home] loading more..."));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Home] loading more...")
+        );
 
         Ok(())
     }
@@ -1815,15 +2023,18 @@ mod tests {
     #[test]
     fn route_relay_event_ignores_untracked_subscription() -> Result<()> {
         let keys = Keys::generate();
-        let mut state = AppState::new(keys.public_key());
+        let (mut state, _rx) = connected_state();
 
         let event = create_text_note(&keys, "hello", Timestamp::from(1000))?;
         let _ = state.route_relay_event(&SubscriptionId::new("unknown"), event);
 
-        // No tab owns the subscription, so the event is dropped, but the
-        // "loaded" status is still shown while starting up.
+        // No tab owns the subscription, so the event is dropped, and the home feed is no
+        // further along for it.
         assert_eq!(state.timeline.len(), 0);
-        assert_eq!(state.status_bar.message(), Some("[Home] loaded"));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[Home] loading...")
+        );
 
         Ok(())
     }
@@ -1839,7 +2050,7 @@ mod tests {
         let _ = state.route_relay_event(&old, event);
         assert_eq!(state.timeline.len(), 1);
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some("[ERR: Home] the people you follow are not known yet, showing only your notes"),
             "an own note does not make the feed a loaded one"
         );
@@ -1855,7 +2066,7 @@ mod tests {
                 subscription_ids: vec![old]
             })
         );
-        assert_eq!(state.status_bar.message(), Some("[Home] loaded"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Home] loaded"));
 
         Ok(())
     }
@@ -1965,7 +2176,7 @@ mod tests {
         let _ = state.submit_note();
 
         let _ = only_pending(&state);
-        assert_eq!(state.status_bar.message(), Some("[Sending] h"));
+        assert_eq!(state.status_bar.message().as_deref(), Some("[Sending] h"));
         assert!(!state.editor.is_active());
     }
 
@@ -2057,7 +2268,7 @@ mod tests {
         // The bar holds one line: a user with a note and a reply both in flight reads
         // this one and has to know which of them it is about.
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some("[ERR: Reply] draft kept: refused (h)")
         );
     }
@@ -2070,7 +2281,7 @@ mod tests {
 
         assert!(state.pending_publishes.is_empty(), "nothing was published");
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some("[ERR: Reply] nothing to post")
         );
         assert!(state.editor.is_active(), "the composer stays open");
@@ -2117,7 +2328,7 @@ mod tests {
         // The gateway still believed it was connected, so this is a lost connection
         // rather than never having had one — the two are worth telling apart.
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some("[ERR: Note] connection lost (h)")
         );
 
@@ -2139,7 +2350,7 @@ mod tests {
         let _ = state.submit_note();
 
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some("[ERR: Note] not connected (h)")
         );
         assert!(state.pending_publishes.is_empty());
@@ -2181,7 +2392,7 @@ mod tests {
         let _ = state.resolve_publish(id, Err(String::from("refused")));
 
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[ERR: Repost] refused ({note1})").as_str())
         );
 
@@ -2211,13 +2422,13 @@ mod tests {
             .expect("two pending publishes");
         let _ = state.resolve_publish(repost, Ok(()));
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[Reposted] {note1}").as_str())
         );
 
         let _ = state.resolve_publish(reaction, Ok(()));
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[Reacted] {note1}").as_str())
         );
 
@@ -2227,12 +2438,12 @@ mod tests {
     #[test]
     fn an_outcome_for_an_unknown_submission_is_ignored() {
         let (mut state, _rx) = connected_state();
-        let before = state.status_bar.message().map(ToOwned::to_owned);
+        let before = state.status_bar.message();
 
         // Nothing is pending under this id, so there is nothing it could honestly settle.
         let _ = state.resolve_publish(PublishId(99), Ok(()));
 
-        assert_eq!(state.status_bar.message(), before.as_deref());
+        assert_eq!(state.status_bar.message().as_deref(), before.as_deref());
     }
 
     #[test]
@@ -2241,12 +2452,12 @@ mod tests {
 
         let _ = state.resolve_publish(id, Ok(()));
         assert_eq!(
-            state.status_bar.message(),
+            state.status_bar.message().as_deref(),
             Some(format!("[Reacted] {note_id}").as_str())
         );
 
         // A duplicate report must not re-settle it over whatever is on screen by then.
-        let _ = state.clear_status_message();
+        let _ = state.dismiss_status();
         let _ = state.resolve_publish(id, Ok(()));
         assert_eq!(state.status_bar.message(), None);
     }
@@ -2346,18 +2557,24 @@ mod tests {
 
             assert_eq!(sent(&mut rx), 1, "{settled}, unanswered");
             let sending = format!("[Sending] {note_id}");
-            assert_eq!(state.status_bar.message(), Some(sending.as_str()));
+            assert_eq!(
+                state.status_bar.message().as_deref(),
+                Some(sending.as_str())
+            );
 
             let pending: Vec<PublishId> = state.pending_publishes.keys().copied().collect();
             for id in pending {
                 let _ = state.resolve_publish(id, Ok(()));
             }
-            let _ = state.clear_status_message();
+            let _ = state.dismiss_status();
             let _ = engage(&mut state);
 
             assert_eq!(sent(&mut rx), 0, "{settled}, accepted");
             let accepted = format!("[{settled}] {note_id}");
-            assert_eq!(state.status_bar.message(), Some(accepted.as_str()));
+            assert_eq!(
+                state.status_bar.message().as_deref(),
+                Some(accepted.as_str())
+            );
         }
 
         Ok(())
@@ -2479,7 +2696,10 @@ mod tests {
 
         let _ = state.show_error("boom".to_owned());
 
-        assert_eq!(state.status_bar.message(), Some("[ERR: System] boom"));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[ERR: System] boom")
+        );
     }
 
     #[test]
@@ -2504,6 +2724,9 @@ mod tests {
 
         let _ = state.notify_subscription_shutdown();
 
-        assert_eq!(state.status_bar.message(), Some("[Nostr] disconnected"));
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[ERR: Nostr] disconnected")
+        );
     }
 }

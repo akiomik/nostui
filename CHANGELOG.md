@@ -15,11 +15,22 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   long as it is so. A connection that breaks without being closed can take up to two
   minutes to be noticed
 
+### Changed
+
+- An error in the status bar stays until you press `esc` or send something again. It used
+  to go at the next key, or under the next message, and could be gone before it was read.
+  When there have been several, it says how many
+- The track you are playing is shown as `[Playing]` rather than `[Music]`, and the line
+  goes when the track is paused or over
+
 ### Fixed
 
 - A tab opened, or older notes asked for, while a relay was not connected are loaded from
   it once it is back. That relay used to be left out until nostui was restarted, and with
   no other the tab said "loading..." for good
+- "loading..." and "loading more..." end once the relays have answered, also when they have
+  nothing. An account with no notes used to be left at "loading...", with the keys for the
+  timeline and the tabs doing nothing
 
 ## [0.2.1] - 2027-01-02
 

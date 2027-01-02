@@ -140,6 +140,8 @@ impl Links {
 struct Subscriptions {
     client: Client,
     wanted: HashMap<SubscriptionId, Filter>,
+    /// The relays that have answered each subscription not yet answered by all of them.
+    unanswered: HashMap<SubscriptionId, HashSet<RelayUrl>>,
 }
 
 impl Subscriptions {
@@ -147,6 +149,7 @@ impl Subscriptions {
         Self {
             client,
             wanted: HashMap::new(),
+            unanswered: HashMap::new(),
         }
     }
 
@@ -154,6 +157,7 @@ impl Subscriptions {
     async fn add(&mut self, filter: Filter) -> SubscriptionId {
         let id = SubscriptionId::generate();
         self.wanted.insert(id.clone(), filter.clone());
+        self.unanswered.insert(id.clone(), HashSet::new());
         match self.client.subscribe(filter).with_id(id.clone()).await {
             Ok(output) => {
                 for (url, error) in output.failed {
@@ -168,10 +172,43 @@ impl Subscriptions {
 
     async fn remove(&mut self, id: &SubscriptionId) {
         self.wanted.remove(id);
+        self.unanswered.remove(id);
         match self.client.unsubscribe(id).await {
             Ok(_) => log::info!("Unsubscribed from {id:?}"),
             Err(e) => log::warn!("Failed to unsubscribe from {id:?}: {e}"),
         }
+    }
+
+    /// Take note of a relay that has sent all it had for a subscription, or closed it.
+    fn observe(&mut self, notification: &ClientNotification) {
+        let ClientNotification::Message { relay_url, message } = notification else {
+            return;
+        };
+        if let RelayMessage::EndOfStoredEvents(id)
+        | RelayMessage::Closed {
+            subscription_id: id,
+            ..
+        } = message.as_ref()
+        {
+            if let Some(answered) = self.unanswered.get_mut(id.as_ref()) {
+                answered.insert(relay_url.clone());
+            }
+        }
+    }
+
+    /// The subscriptions that, by now, every connected relay has answered. Each is
+    /// returned once.
+    fn take_answered(&mut self, links: &Links) -> Vec<SubscriptionId> {
+        self.unanswered
+            .extract_if(|_, answered| {
+                !answered.is_empty()
+                    && links
+                        .0
+                        .iter()
+                        .all(|(url, link)| *link != Link::Connected || answered.contains(url))
+            })
+            .map(|(id, _)| id)
+            .collect()
     }
 
     /// Subscribe to what a relay that has just been reached is missing.
@@ -258,6 +295,16 @@ impl NostrEvents {
                 feed: feed.clone(),
                 subscription_id,
             });
+        }
+    }
+
+    fn report_answered(
+        subscriptions: &mut Subscriptions,
+        links: &Links,
+        msg_tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        for subscription_id in subscriptions.take_answered(links) {
+            let _ = msg_tx.send(Message::SubscriptionAnswered { subscription_id });
         }
     }
 
@@ -615,6 +662,8 @@ impl NostrEvents {
                                 log::info!("{relay_url} is {status}: {now:?}");
                                 let _ = msg_tx.send(Message::ConnectionsChanged(now));
                             }
+                            // Nothing waits for a relay that is gone.
+                            Self::report_answered(&mut subscriptions, &links, &msg_tx);
                         }
                         // Some were missed, so what they said is looked up instead
                         Err(RecvError::Lagged(_)) => {
@@ -638,10 +687,12 @@ impl NostrEvents {
                                 None => Some(notif),
                             };
                             let Some(notif) = notif else { continue };
+                            subscriptions.observe(&notif);
                             if msg_tx.send(Message::Notification(Box::new(notif))).is_err() {
                                 // Receiver dropped, exit loop
                                 break false;
                             }
+                            Self::report_answered(&mut subscriptions, &links, &msg_tx);
                         }
                         None => {
                             // Notification channel closed, exit loop
@@ -755,6 +806,9 @@ impl SubscriptionSource for NostrEvents {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::slice;
+
     use super::*;
     use futures::StreamExt;
 
@@ -1017,6 +1071,48 @@ mod tests {
         ] {
             links.observe(url(), status);
             assert_eq!(links.count(), expected, "after {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscription_is_answered_once_no_connected_relay_is_left_to() {
+        let (fast, slow) = ("wss://fast.example.com", "wss://slow.example.com");
+        let mut links = Links::default();
+        for url in [fast, slow] {
+            links.observe(relay_url(url), RelayStatus::Connected);
+        }
+        links.observe(
+            relay_url("wss://gone.example.com"),
+            RelayStatus::Disconnected,
+        );
+        let mut subscriptions = Subscriptions::new(Client::default());
+        let id = subscriptions.add(Filter::new()).await;
+        let eose = |from| {
+            message(
+                from,
+                RelayMessage::EndOfStoredEvents(Cow::Owned(id.clone())),
+            )
+        };
+
+        assert_eq!(subscriptions.take_answered(&links), []);
+        subscriptions.observe(&eose(fast));
+        assert_eq!(subscriptions.take_answered(&links), []);
+
+        // By its answer, or by going away.
+        let mut without_slow = Links(links.0.clone());
+        without_slow.observe(relay_url(slow), RelayStatus::Disconnected);
+        for (answer, links) in [(Some(eose(slow)), links), (None, without_slow)] {
+            let mut subscriptions = Subscriptions {
+                client: Client::default(),
+                wanted: HashMap::new(),
+                unanswered: subscriptions.unanswered.clone(),
+            };
+            if let Some(answer) = answer {
+                subscriptions.observe(&answer);
+            }
+
+            assert_eq!(subscriptions.take_answered(&links), slice::from_ref(&id));
+            assert_eq!(subscriptions.take_answered(&links), [], "only once");
         }
     }
 

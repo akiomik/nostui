@@ -19,6 +19,9 @@ such a decision, or changes one, updates this file.
 - **What goes on being wrong is on the screen for as long as it is,** whatever
   somebody does meanwhile. Only what happened once is a message that the next one may
   replace.
+- **A failure stays until somebody dismisses it or tries again.** Looking around does not
+  take it away, and neither does anything that arrives by itself.
+- **What says that something is under way has an end.** Nothing stays at "loading".
 
 ## Publishing
 
