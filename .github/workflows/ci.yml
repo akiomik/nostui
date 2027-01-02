@@ -43,6 +43,12 @@ jobs:
         uses: actions/checkout@v7.0.1
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        with:
+          components: clippy
+      # The `Clippy` job compiles for Linux, so it never sees what `cfg` keeps for
+      # these platforms.
+      - name: Clippy check
+        run: cargo clippy --all-targets --all-features --workspace -- -D warnings
       - name: Run tests
         run: cargo test --all-features --workspace
         env:
@@ -145,4 +151,8 @@ jobs:
       - name: Check documentation
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps --document-private-items --all-features --workspace --examples
+        # `cargo doc` leaves out a binary that shares the library's name, as `nostui`
+        # does, so the binary is a command of its own.
+        run: |
+          cargo rustdoc --bin nostui --all-features -- --document-private-items
+          cargo doc --no-deps --document-private-items --all-features --workspace

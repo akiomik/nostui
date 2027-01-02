@@ -17,8 +17,10 @@ schema:
 test-cov:
   cargo llvm-cov --all-features --workspace
 
+# The binary first: both are written to target/doc/nostui, and the library's is the one to read
 doc:
-  cargo doc --no-deps --document-private-items --all-features --workspace --examples
+  cargo rustdoc --bin nostui --all-features -- --document-private-items
+  cargo doc --no-deps --document-private-items --all-features --workspace
 
 fmt:
   cargo fmt --all
