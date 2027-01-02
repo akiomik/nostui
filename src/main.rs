@@ -50,7 +50,9 @@ async fn tokio_main() -> Result<()> {
     logging?;
 
     // Create Nostr client
-    let client = Client::new();
+    // The monitor is how `NostrEvents` hears of a relay that is reached or lost. Falling
+    // behind is no loss: it then looks at the relays themselves.
+    let client = Client::builder().monitor(Monitor::new(256)).build();
     let (pubkey, keys) = match identity {
         Identity::ReadOnly(pubkey) => (pubkey, None),
         Identity::Signer(keys) => (keys.public_key(), Some(keys)),

@@ -1,6 +1,6 @@
 use crate::{
     domain::{nostr::Profile, text::shorten_npub},
-    model::status_bar::StatusBar,
+    model::{nostr_gateway::Connections, status_bar::StatusBar},
 };
 
 use nostr_sdk::prelude::*;
@@ -10,6 +10,35 @@ use ratatui::{prelude::*, widgets::Paragraph};
 pub struct ViewContext<'a> {
     pub user_pubkey: PublicKey,
     pub user_profile: Option<&'a Profile>,
+    pub connections: Option<Connections>,
+}
+
+/// What is wrong with the connection to the relays, if anything is.
+///
+/// Said only while it is so, and not in the message line, where the next message would
+/// replace it: what the timeline shows is out of date or has gaps for as long as it is.
+fn connection_problem(connections: Connections) -> Option<Span<'static>> {
+    let Connections {
+        connecting,
+        connected,
+        down,
+    } = connections;
+    let red = Style::default().fg(Color::Red);
+    let yellow = Style::default().fg(Color::Yellow);
+
+    match (connecting, connected, down) {
+        (0, 0, 0) => Some(Span::styled("no relays configured", red)),
+        (0, _, 0) => None,
+        (_, _, 0) => Some(Span::styled("connecting...", yellow)),
+        (0, 0, _) => Some(Span::styled("not connected, retrying", red)),
+        _ => Some(Span::styled(
+            format!(
+                "{connected} of {} relays connected",
+                connecting + connected + down
+            ),
+            yellow,
+        )),
+    }
 }
 
 pub struct StatusBarWidget<'a> {
@@ -48,10 +77,21 @@ impl<'a> Widget for StatusBarWidget<'a> {
         .split(area);
 
         // Render user info line
+        let problem = Line::from_iter(self.ctx.connections.and_then(connection_problem));
+        // The name gives way, with a column between the two.
+        let problem_width = u16::try_from(problem.width()).unwrap_or(u16::MAX);
+        let gap = u16::from(problem_width > 0);
+        let [name_area, _, problem_area] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Max(gap),
+            Constraint::Length(problem_width),
+        ])
+        .areas(layout[1]);
         let name_span = Span::styled(self.user_name(), Style::default().fg(Color::Gray).italic());
         Paragraph::new(name_span)
             .style(Style::default().bg(Color::Black))
-            .render(layout[1], buf);
+            .render(name_area, buf);
+        Paragraph::new(problem).render(problem_area, buf);
 
         // Render status message line
         let message = self.status_bar.message().unwrap_or_default();
@@ -97,6 +137,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar.clone(), ctx.clone());
         assert_eq!(widget.status_bar, status_bar);
@@ -111,6 +152,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: Some(&profile),
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         assert_eq!(widget.user_name(), "Alice");
@@ -124,6 +166,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: Some(&profile),
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         assert_eq!(widget.user_name(), "@alice");
@@ -136,6 +179,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let user_name = widget.user_name();
@@ -152,6 +196,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: Some(&profile),
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let user_name = widget.user_name();
@@ -167,6 +212,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: Some(&profile),
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         // Empty display_name should be ignored, fallback to handle
@@ -181,6 +227,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: Some(&profile),
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         // Should use display_name
@@ -196,6 +243,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: Some(&profile),
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         assert_eq!(widget.user_name(), "Display Name");
@@ -208,6 +256,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let area = Rect::new(0, 0, 80, 3);
@@ -228,6 +277,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let area = Rect::new(0, 0, 80, 3);
@@ -255,6 +305,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let area = Rect::new(0, 0, 80, 3);
@@ -279,6 +330,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: Some(&profile),
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let area = Rect::new(0, 0, 80, 3);
@@ -302,6 +354,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let area = Rect::new(0, 0, 80, 3);
@@ -325,6 +378,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let area = Rect::new(0, 0, 20, 3);
@@ -345,6 +399,7 @@ mod tests {
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
+            connections: None,
         };
         let widget = StatusBarWidget::new(status_bar, ctx);
         let area = Rect::new(0, 0, 200, 10);
@@ -352,5 +407,57 @@ mod tests {
 
         // Render with large area should not panic
         widget.render(area, &mut buffer);
+    }
+
+    fn user_line(connections: Option<Connections>, width: u16) -> String {
+        let ctx = ViewContext {
+            user_pubkey: create_test_pubkey(),
+            user_profile: None,
+            connections,
+        };
+        let area = Rect::new(0, 0, width, 2);
+        let mut buffer = Buffer::empty(area);
+        StatusBarWidget::new(StatusBar::default(), ctx).render(area, &mut buffer);
+
+        (0..width).map(|x| buffer[(x, 0)].symbol()).collect()
+    }
+
+    #[test]
+    fn what_is_wrong_with_the_connection_is_beside_the_name() {
+        for ((connecting, connected, down), expected) in [
+            ((0, 0, 0), "no relays configured"),
+            ((0, 2, 0), ""),
+            ((2, 0, 0), "connecting..."),
+            ((1, 1, 0), "connecting..."),
+            ((0, 0, 2), "not connected, retrying"),
+            ((1, 0, 1), "0 of 2 relays connected"),
+            ((0, 1, 1), "1 of 2 relays connected"),
+        ] {
+            let connections = Connections {
+                connecting,
+                connected,
+                down,
+            };
+            let name = user_line(None, 40).trim_end().to_owned();
+            let gap = " ".repeat(40 - name.len() - expected.len());
+
+            assert_eq!(
+                user_line(Some(connections), 40),
+                format!("{name}{gap}{expected}"),
+                "{connections:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_gives_way_to_what_is_wrong() {
+        let down = Connections {
+            down: 1,
+            ..Connections::default()
+        };
+
+        let line = user_line(Some(down), 28);
+
+        assert!(line.ends_with(" not connected, retrying"), "{line:?}");
     }
 }

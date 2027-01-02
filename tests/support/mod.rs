@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use nostr_sdk::prelude::*;
 use nostui::Result;
 use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
+use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
+use tokio::time::{sleep, timeout};
 
 /// Reached only by a failure, so generous: what it bounds is how long a broken build
 /// takes to say so.
@@ -461,6 +463,32 @@ impl World {
             r#"{{"key": "{nsec}", "relays": ["{}", "{}"]}}"#,
             self.url, other.url
         )
+    }
+
+    /// Stop the relay, closing its connections, and answer with the port it was on, free
+    /// for the next one.
+    pub async fn stop(self) -> Result<u16> {
+        let port = Url::from(self.url.clone())
+            .port()
+            .ok_or_else(|| color_eyre::eyre::eyre!("no port in {}", self.url))?;
+        // Again and again, since the listener and each connection hear it only while they
+        // wait for something. The port is free once the listener has.
+        self.relay.shutdown();
+        timeout(DEADLINE, async {
+            while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                self.relay.shutdown();
+                sleep(POLL).await;
+            }
+        })
+        .await?;
+        tokio::spawn(async move {
+            for _ in 0..100 {
+                self.relay.shutdown();
+                sleep(POLL).await;
+            }
+        });
+
+        Ok(port)
     }
 
     /// [`Self::config`], with these keybindings added: the inside of the `Home` table.

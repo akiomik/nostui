@@ -9,6 +9,18 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 
 ## [Unreleased]
 
+### Added
+
+- The line with your name says when relays are not connected, and how many are, for as
+  long as it is so. A connection that breaks without being closed can take up to two
+  minutes to be noticed
+
+### Fixed
+
+- A tab opened, or older notes asked for, while a relay was not connected are loaded from
+  it once it is back. That relay used to be left out until nostui was restarted, and with
+  no other the tab said "loading..." for good
+
 ## [0.2.1] - 2027-01-02
 
 ### Fixed

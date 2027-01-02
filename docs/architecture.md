@@ -146,8 +146,8 @@ side-effect-free `update`. Key modules/types:
   included) would mean replaying every keystroke on each render, so the coupling
   is a deliberate, contained exception rather than a layering bug.
 - `model::status_bar`.
-- `model::nostr` — connection state: tracks the per-feed subscriptions and
-  whether the worker is ready. It does **not** hold the command sender (the
+- `model::nostr` — connection state: tracks the per-feed subscriptions, how many
+  relays are connected, and whether the worker is ready. It does **not** hold the command sender (the
   application does); its `update` reports an `Option<NostrOutcome>` instead of
   sending.
 - `model::nostr_gateway` — the **Nostr gateway contract** (see below).
@@ -188,7 +188,9 @@ Outward adapters to the OS and network. Key modules/types:
 - `infrastructure::nostr` — `PublicKeySigner`.
 - `infrastructure::subscription` — `NostrEvents` (the Nostr subscription/command
   worker) and `MediaEvents`. `NostrEvents` **implements** the gateway contract:
-  it consumes `NostrCommand` and emits `model::nostr_gateway::Message`.
+  it consumes `NostrCommand` and emits `model::nostr_gateway::Message`. It keeps the
+  subscriptions nostui wants, and subscribes to what a relay is missing whenever that
+  relay is reached: nostr-sdk forgets one asked for while the relay was down.
 
 **Invariant:** infrastructure depends inward (on `model`/`domain`) only. It never
 defines types that inner layers must import; instead it depends on the contracts
@@ -226,7 +228,9 @@ composition driver and the only place that bridges the framework:
 
   No source relies on that. `NostrEvents` ends only when its command channel
   closes, which `close_connection` does at quit, or on a
-  `ClientNotification::Shutdown` that nostui never asks for. `MediaEvents` can
+  `ClientNotification::Shutdown` that nostui never asks for. A panic in it ends the
+  process, in the hook `utils::panic` installs, so there is no application left
+  without its worker. `MediaEvents` can
   fail at any time, so it retries by itself, with growing delays and a limit, and
   once it has given up it stays silent rather than ending: ending would hand the
   decision back to tears, which has neither.
@@ -294,6 +298,11 @@ the status bar, with no inward layer reaching outward:
 Relay shutdown follows the same shape via `RelayPoolNotification::Shutdown` →
 `AppState::notify_subscription_shutdown`. System-level errors raised inside the
 application use `AppState::show_error`, which writes to the same status bar.
+
+What goes on, rather than happens once, is not said there, since the next message
+replaces it. A relay that is not connected is state: the worker counts them in
+`Message::ConnectionsChanged`, `model::nostr` holds the count, and the line with the
+user's name shows it for as long as it is so.
 
 ### Outcome reporting (model → application)
 
