@@ -554,9 +554,10 @@ impl<'a> TearsApp<'a> {
                 feed,
                 subscription_id,
             } => self.state.track_subscription_created(feed, subscription_id),
-            NostrSubscriptionMessage::SubscriptionAnswered { subscription_id } => {
-                self.state.subscription_answered(&subscription_id)
-            }
+            NostrSubscriptionMessage::SubscriptionAnswered {
+                subscription_id,
+                result,
+            } => self.state.subscription_answered(&subscription_id, result),
             NostrSubscriptionMessage::HomeFeedRestarted => self.state.restart_home_feed(),
             NostrSubscriptionMessage::ContactListMissing => {
                 self.state.notify_contact_list_missing()

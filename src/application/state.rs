@@ -936,8 +936,12 @@ impl<'a> AppState<'a> {
         self.process_nostr_event_for_tab(event, &feed)
     }
 
-    /// Every connected relay has sent what it had for this subscription.
-    pub fn subscription_answered(&mut self, subscription_id: &SubscriptionId) -> Command<AppMsg> {
+    /// Every connected relay has sent what it had for this subscription, or refused to.
+    pub fn subscription_answered(
+        &mut self,
+        subscription_id: &SubscriptionId,
+        result: Result<(), String>,
+    ) -> Command<AppMsg> {
         let Some(feed) = self
             .nostr
             .find_tab_by_subscription(subscription_id)
@@ -948,6 +952,9 @@ impl<'a> AppState<'a> {
 
         // Also when nothing came: an account with no notes is not one still starting up.
         self.startup.mark_completed();
+        if let Err(reason) = result {
+            return self.report_refused_feed(feed, subscription_id, &reason);
+        }
         self.finish_loading(&feed);
 
         if self.loading_more.get(&feed) == Some(subscription_id) {
@@ -956,6 +963,34 @@ impl<'a> AppState<'a> {
             if self.timeline.is_loading_more_for_feed(&feed) == Some(true) {
                 self.report_on_feed(&feed, Standing::Notice, "no older notes found");
             }
+        }
+
+        Command::none()
+    }
+
+    /// Say that the relays refused to send a feed, or its older notes. Also if it is not the
+    /// one on the screen: it will look like one that has nothing.
+    fn report_refused_feed(
+        &mut self,
+        feed: FeedKind,
+        subscription_id: &SubscriptionId,
+        reason: &str,
+    ) -> Command<AppMsg> {
+        self.loading.remove(&feed);
+        if self.loading_more.get(&feed) == Some(subscription_id) {
+            self.loading_more.remove(&feed);
+            let _ = self
+                .timeline
+                .update(TimelineMessage::OlderNotesRefused { feed: feed.clone() });
+        }
+
+        if let Some(index) = self.timeline.find_tab_by_feed(&feed) {
+            let title = self.timeline.tabs()[index].tab_title(self.user.profiles());
+            self.report_failure(
+                Source::Feed(feed),
+                title,
+                format!("no relay would send the notes: {reason}"),
+            );
         }
 
         Command::none()
@@ -1934,7 +1969,7 @@ mod tests {
         let home = SubscriptionId::new("home");
         let _ = state.track_subscription_created(FeedKind::Home, home.clone());
 
-        let _ = state.subscription_answered(&home);
+        let _ = state.subscription_answered(&home, Ok(()));
 
         assert!(!state.startup.is_in_progress());
         assert_eq!(state.status_bar.message().as_deref(), Some("[Home] loaded"));
@@ -1947,7 +1982,7 @@ mod tests {
         let _ = state.track_subscription_created(FeedKind::Home, home.clone());
         let _ = state.open_mention_timeline();
 
-        let _ = state.subscription_answered(&home);
+        let _ = state.subscription_answered(&home, Ok(()));
 
         assert_eq!(
             state.status_bar.message().as_deref(),
@@ -1967,16 +2002,42 @@ mod tests {
         let _ = state.track_subscription_created(FeedKind::Home, older.clone());
 
         // A relay slow to answer what was asked at the start says nothing of this.
-        let _ = state.subscription_answered(&home);
+        let _ = state.subscription_answered(&home, Ok(()));
         assert_eq!(
             state.status_bar.message().as_deref(),
             Some("[Home] loading more...")
         );
 
-        let _ = state.subscription_answered(&older);
+        let _ = state.subscription_answered(&older, Ok(()));
         assert_eq!(
             state.status_bar.message().as_deref(),
             Some("[Home] no older notes found")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn older_notes_that_were_refused_can_be_asked_for_again() -> Result<()> {
+        let (mut state, _rx) = connected_state();
+        let (home, older) = (SubscriptionId::new("home"), SubscriptionId::new("older"));
+        let _ = state.track_subscription_created(FeedKind::Home, home.clone());
+        let note = create_text_note(&Keys::generate(), "only", Timestamp::from(1000))?;
+        let _ = state.route_relay_event(&home, note);
+        let _ = state.select_last_note();
+        let _ = state.scroll_down();
+        let _ = state.track_subscription_created(FeedKind::Home, older.clone());
+
+        let _ = state.subscription_answered(&older, Err(String::from("blocked")));
+
+        assert_eq!(
+            state.status_bar.message().as_deref(),
+            Some("[ERR: Home] no relay would send the notes: blocked")
+        );
+        let _ = state.scroll_down();
+        assert_eq!(
+            state.timeline.is_loading_more_for_feed(&FeedKind::Home),
+            Some(true)
         );
 
         Ok(())

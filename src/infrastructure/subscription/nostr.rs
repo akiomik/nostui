@@ -140,8 +140,9 @@ impl Links {
 struct Subscriptions {
     client: Client,
     wanted: HashMap<SubscriptionId, Filter>,
-    /// The relays that have answered each subscription not yet answered by all of them.
-    unanswered: HashMap<SubscriptionId, HashSet<RelayUrl>>,
+    /// What the relays have answered to each subscription not yet answered by all of them:
+    /// that there is no more, or why they refuse it.
+    unanswered: HashMap<SubscriptionId, HashMap<RelayUrl, Result<(), String>>>,
 }
 
 impl Subscriptions {
@@ -157,7 +158,7 @@ impl Subscriptions {
     async fn add(&mut self, filter: Filter) -> SubscriptionId {
         let id = SubscriptionId::generate();
         self.wanted.insert(id.clone(), filter.clone());
-        self.unanswered.insert(id.clone(), HashSet::new());
+        self.unanswered.insert(id.clone(), HashMap::new());
         match self.client.subscribe(filter).with_id(id.clone()).await {
             Ok(output) => {
                 for (url, error) in output.failed {
@@ -184,30 +185,51 @@ impl Subscriptions {
         let ClientNotification::Message { relay_url, message } = notification else {
             return;
         };
-        if let RelayMessage::EndOfStoredEvents(id)
-        | RelayMessage::Closed {
-            subscription_id: id,
-            ..
-        } = message.as_ref()
-        {
-            if let Some(answered) = self.unanswered.get_mut(id.as_ref()) {
-                answered.insert(relay_url.clone());
+        match message.as_ref() {
+            RelayMessage::EndOfStoredEvents(id) => {
+                if let Some(answers) = self.unanswered.get_mut(id.as_ref()) {
+                    answers.insert(relay_url.clone(), Ok(()));
+                }
             }
+            RelayMessage::Closed {
+                subscription_id,
+                message,
+            } => {
+                log::warn!("{relay_url} closed {subscription_id}: {message}");
+                if let Some(answers) = self.unanswered.get_mut(subscription_id.as_ref()) {
+                    // One that had sent everything before it closed did not refuse.
+                    answers
+                        .entry(relay_url.clone())
+                        .or_insert_with(|| Err(message.to_string()));
+                }
+            }
+            _ => {}
         }
     }
 
     /// The subscriptions that, by now, every connected relay has answered. Each is
-    /// returned once.
-    fn take_answered(&mut self, links: &Links) -> Vec<SubscriptionId> {
+    /// returned once, with the reasons if all it got was refusals.
+    fn take_answered(&mut self, links: &Links) -> Vec<(SubscriptionId, Result<(), String>)> {
         self.unanswered
-            .extract_if(|_, answered| {
-                !answered.is_empty()
+            .extract_if(|_, answers| {
+                !answers.is_empty()
                     && links
                         .0
                         .iter()
-                        .all(|(url, link)| *link != Link::Connected || answered.contains(url))
+                        .all(|(url, link)| *link != Link::Connected || answers.contains_key(url))
             })
-            .map(|(id, _)| id)
+            .map(|(id, answers)| {
+                let refusals: HashMap<_, _> = answers
+                    .iter()
+                    .filter_map(|(url, answer)| Some((url.clone(), answer.clone().err()?)))
+                    .collect();
+                let result = if refusals.len() == answers.len() {
+                    Err(NostrEvents::summarise_failures(&refusals))
+                } else {
+                    Ok(())
+                };
+                (id, result)
+            })
             .collect()
     }
 
@@ -303,8 +325,11 @@ impl NostrEvents {
         links: &Links,
         msg_tx: &mpsc::UnboundedSender<Message>,
     ) {
-        for subscription_id in subscriptions.take_answered(links) {
-            let _ = msg_tx.send(Message::SubscriptionAnswered { subscription_id });
+        for (subscription_id, result) in subscriptions.take_answered(links) {
+            let _ = msg_tx.send(Message::SubscriptionAnswered {
+                subscription_id,
+                result,
+            });
         }
     }
 
@@ -807,7 +832,6 @@ impl SubscriptionSource for NostrEvents {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
-    use std::slice;
 
     use super::*;
     use futures::StreamExt;
@@ -1111,8 +1135,42 @@ mod tests {
                 subscriptions.observe(&answer);
             }
 
-            assert_eq!(subscriptions.take_answered(&links), slice::from_ref(&id));
+            assert_eq!(subscriptions.take_answered(&links), [(id.clone(), Ok(()))]);
             assert_eq!(subscriptions.take_answered(&links), [], "only once");
+        }
+    }
+
+    /// One relay refusing is no news while another has answered.
+    #[tokio::test]
+    async fn a_subscription_has_failed_only_if_every_relay_refused_it() {
+        let (a, b) = ("wss://a.example.com", "wss://b.example.com");
+        let mut links = Links::default();
+        for url in [a, b] {
+            links.observe(relay_url(url), RelayStatus::Connected);
+        }
+        let mut subscriptions = Subscriptions::new(Client::default());
+        for (from_b, expected) in [
+            (true, Ok(())),
+            (
+                false,
+                Err(String::from(
+                    "wss://a.example.com: blocked: no, wss://b.example.com: blocked: no",
+                )),
+            ),
+        ] {
+            let id = subscriptions.add(Filter::new()).await;
+            let eose = RelayMessage::EndOfStoredEvents(Cow::Owned(id.clone()));
+            let closed = RelayMessage::Closed {
+                subscription_id: Cow::Owned(id.clone()),
+                message: Cow::Borrowed("blocked: no"),
+            };
+            if from_b {
+                subscriptions.observe(&message(b, eose));
+            }
+            subscriptions.observe(&message(b, closed.clone()));
+            subscriptions.observe(&message(a, closed));
+
+            assert_eq!(subscriptions.take_answered(&links), [(id, expected)]);
         }
     }
 

@@ -30,7 +30,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   no other the tab said "loading..." for good
 - "loading..." and "loading more..." end once the relays have answered, also when they have
   nothing. An account with no notes used to be left at "loading...", with the keys for the
-  timeline and the tabs doing nothing
+  timeline and the tabs doing nothing. If every relay refuses to send the notes, the status
+  bar says so, and why
 
 ## [0.2.1] - 2027-01-02
 

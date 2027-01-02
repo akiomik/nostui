@@ -271,6 +271,19 @@ async fn with_no_notes_at_all_nothing_says_loading_and_the_keys_work() -> Result
     Ok(())
 }
 
+/// Which is not the same as having nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_will_not_send_any_notes_is_an_error() -> Result<()> {
+    let world = World::refusing_queries().await?;
+
+    let nostui = Nostui::start(&world.config())?;
+
+    nostui.wait_for_text("[ERR: Home] no relay would send the notes");
+    assert!(nostui.screen().contains("blocked"), "{}", nostui.screen());
+
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_reply_comes_back_as_that_reply_and_can_be_sent_again() -> Result<()> {
     let world = World::refusing_my_first_note().await?;

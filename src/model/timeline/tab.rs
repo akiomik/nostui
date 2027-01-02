@@ -64,6 +64,8 @@ pub enum Message {
     /// A new note was added to the timeline
     /// This requires coordinating pagination, notes list, and selection state
     NoteAdded(SortableEventId),
+    /// The relays would not say whether there are older notes, so they can be asked again
+    OlderNotesRefused,
 }
 
 /// Represents a single timeline tab with its own state
@@ -232,6 +234,10 @@ impl TimelineTab {
                 }
             }
             // TimelineTab-specific messages - coordinate multiple children
+            Message::OlderNotesRefused => {
+                self.pagination
+                    .update(PaginationMessage::LoadingMoreFinished);
+            }
             Message::NoteAdded(id) => {
                 // Update pagination with the new note's timestamp
                 self.pagination
