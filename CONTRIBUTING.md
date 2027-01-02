@@ -80,6 +80,19 @@ uncommitted work with it.
   cannot reach, put `#[allow(clippy::unwrap_used)]` on the item that needs it
   rather than on the module, which would cover every test added later too.
 
+### What only the running binary can show
+
+`tests/terminal.rs` runs nostui on a pseudo-terminal against a local relay, and
+asserts on the screen it draws and the events the relay ends up holding. That is
+where a key, a subscription, a relay round trip or the terminal being handed back
+is tested, because a unit test passes with any of those disconnected. A change to
+one of them, or a new action somebody can take, comes with a case there.
+
+`tests/support` has the two halves, `Nostui` and `World`. Wait for what should
+become true rather than for a length of time, and type as somebody would: wait for
+the composer to be on the screen before typing into it. It runs on Unix, so on
+Windows `just test` leaves it out.
+
 ### Where the redraw directive is observable
 
 Whether a `Command` was built `without_redraw` can only be read through
@@ -128,9 +141,9 @@ $ cargo llvm-cov --all-features --workspace --show-missing-lines
 Both need [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), which CI
 installs for itself and a checkout does not have.
 
-Testable logic left uncovered is worth covering; the entry-point glue that takes
-the terminal over or connects to relays has no unit test today, and a red mark
-there is better than a contrivance that buys the percentage back. Say in the
-pull request which of the two it was.
+Testable logic left uncovered is worth covering, and the entry-point glue that
+takes the terminal over or connects to relays is covered by running it, in
+`tests/terminal.rs`. What is left after both is better red than bought back with
+a contrivance. Say in the pull request which of the two it was.
 
 [cc]: https://www.conventionalcommits.org/en/v1.0.0/
