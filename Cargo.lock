@@ -2163,6 +2163,7 @@ dependencies = [
  "tui-widget-list",
  "unicode-width",
  "vt100",
+ "zbus",
 ]
 
 [[package]]

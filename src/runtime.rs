@@ -459,13 +459,8 @@ impl<'a> TearsApp<'a> {
     /// periodic repaint left to mask it. `MediaEvent` is not `#[non_exhaustive]`, so
     /// naming them makes the next variant a compile error instead.
     ///
-    /// A media source error reaches the screen no more than they do, and on that
-    /// reasoning would decline the redraw with them. It keeps one, deliberately,
-    /// because it is the one message here that can repeat: a source that cannot be built
-    /// reports, and the report is what restarts it, so it fails and reports again with
-    /// no backoff (#529). The repaint is the only thing left costing that loop anything
-    /// per iteration. Keeping it is a brake nobody designed, held until #529 fits a real
-    /// one — a wasted render on the rare genuine error is the cheaper mistake.
+    /// An error means that the source is not coming back: `MediaEvents` retries on its own
+    /// and reports only once it has given up. That does reach the screen.
     fn handle_media_msg(&mut self, msg: Result<MediaEvent, MediaSourceError>) -> Command<AppMsg> {
         match msg {
             Ok(MediaEvent::TrackChanged { track, .. }) => self.state.publish_music_status(track),
@@ -476,10 +471,7 @@ impl<'a> TearsApp<'a> {
                 | MediaEvent::PlayerAdded { .. }
                 | MediaEvent::PlayerRemoved { .. },
             ) => Command::none().without_redraw(),
-            Err(e) => {
-                log::error!("media source error: {e}");
-                Command::none()
-            }
+            Err(e) => self.state.report_media_stopped(&e),
         }
     }
 
@@ -1408,17 +1400,17 @@ mod tests {
         store.finish();
     }
 
-    /// A media source error shows nothing, so on its own merits it would decline the
-    /// redraw like its neighbours. It keeps one because the error is what restarts the
-    /// source that produced it, and the repaint is the only per-iteration cost left in
-    /// that loop until #529 bounds it. Pinned so the brake is not removed by tidying.
     #[test]
-    fn media_source_error_keeps_its_redraw_as_a_brake() {
+    fn media_source_error_is_shown() {
         let mut store = TestStore::<TearsApp<'static>>::new(create_test_flags());
 
         store.send(AppMsg::Media(Err(MediaSourceError::UnsupportedPlatform)));
 
         assert!(store.redraw_requested());
+        assert_eq!(
+            store.state().state.status_bar.message(),
+            Some("[ERR: Music] stopped watching media players: Platform not supported")
+        );
         store.finish();
     }
 }
