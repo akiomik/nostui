@@ -567,6 +567,7 @@ mod tests {
     use std::borrow::Cow;
     use std::time::Duration;
 
+    use color_eyre::eyre::Result;
     use nostr_sdk::prelude::Event as NostrEvent;
     use nowhear::Track;
     use tears::testing::TestStore;
@@ -1073,6 +1074,128 @@ mod tests {
 
         assert_eq!(store.state().state.editor.get_content(), "nostr");
         store.finish();
+    }
+
+    /// What the screen is made of, as far as an action can change it.
+    #[derive(Debug, PartialEq)]
+    struct Shown {
+        tab: FeedKind,
+        tabs: usize,
+        selected: Option<usize>,
+        composing: bool,
+        status: Option<String>,
+    }
+
+    /// Five notes at home with the middle one selected, and two more tabs to go to, so
+    /// that no two actions come out the same.
+    fn app_in_the_middle_of_everything(author: &Keys) -> Result<TearsApp<'static>> {
+        let mut app = create_test_app();
+        for age in 0..5 {
+            let note = EventBuilder::new(Kind::TextNote, "test note")
+                .custom_created_at(Timestamp::from(1_000 - age))
+                .finalize(author)?;
+            let _ = app.state.process_nostr_event_for_tab(note, &FeedKind::Home);
+        }
+        let _ = app.state.open_mention_tab();
+        let _ = app
+            .state
+            .open_author_timeline(Keys::generate().public_key());
+        let _ = app.state.select_tab(0);
+        let _ = app.state.select_note(2);
+        let _ = app.state.clear_status_message();
+
+        Ok(app)
+    }
+
+    /// Every action, through the key bound to it. There is no worker here, so a publish
+    /// is refused, and the name it is refused under says which one it was.
+    #[test]
+    fn every_action_does_what_it_is_named_for() -> Result<()> {
+        let author = Keys::generate();
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        let shown = |app: &TearsApp<'static>| Shown {
+            tab: app.state.timeline.active_tab().feed().clone(),
+            tabs: app.state.timeline.tabs().len(),
+            selected: app.state.timeline.selected_index(),
+            composing: app.state.editor.is_active(),
+            status: app.state.status_bar.message().map(str::to_owned),
+        };
+        let after = |action| -> Result<Shown> {
+            let mut app = app_in_the_middle_of_everything(&author)?;
+            app.config.keybindings.home.insert(vec![key], action);
+            let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
+            Ok(shown(&app))
+        };
+        let before = || Shown {
+            tab: FeedKind::Home,
+            tabs: 3,
+            selected: Some(2),
+            composing: false,
+            status: None,
+        };
+        assert_eq!(shown(&app_in_the_middle_of_everything(&author)?), before());
+
+        for (action, selected) in [
+            (KeyAction::ScrollUp, Some(1)),
+            (KeyAction::ScrollDown, Some(3)),
+            (KeyAction::ScrollToTop, Some(0)),
+            (KeyAction::ScrollToBottom, Some(4)),
+            (KeyAction::Unselect, None),
+        ] {
+            let expected = Shown {
+                selected,
+                ..before()
+            };
+            assert_eq!(after(action.clone())?, expected, "{action:?}");
+        }
+
+        for action in [KeyAction::NewTextNote, KeyAction::ReplyTextNote] {
+            let expected = Shown {
+                composing: true,
+                ..before()
+            };
+            assert_eq!(after(action.clone())?, expected, "{action:?}");
+        }
+
+        for (action, subject) in [
+            (KeyAction::React, "[ERR: Reaction]"),
+            (KeyAction::Repost, "[ERR: Repost]"),
+        ] {
+            let status = after(action)?.status.unwrap_or_default();
+            assert!(status.starts_with(subject), "{status}");
+        }
+
+        for (action, tab, tabs) in [
+            (KeyAction::NextTab, FeedKind::Mention, 3),
+            (KeyAction::OpenMentionTab, FeedKind::Mention, 3),
+            (
+                KeyAction::OpenAuthorTimeline,
+                FeedKind::Author(author.public_key()),
+                4,
+            ),
+        ] {
+            let after = after(action.clone())?;
+            assert_eq!((after.tab, after.tabs), (tab, tabs), "{action:?}");
+        }
+        // Nothing is before home and it cannot be closed, so these two start from the last
+        // tab. Both end on the one beside it, and only one leaves it there to return to.
+        for (action, tabs) in [(KeyAction::PrevTab, 3), (KeyAction::CloseCurrentTab, 2)] {
+            let mut app = app_in_the_middle_of_everything(&author)?;
+            let _ = app.state.select_tab(2);
+            app.config
+                .keybindings
+                .home
+                .insert(vec![key], action.clone());
+            let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
+            let after = shown(&app);
+            assert_eq!(
+                (after.tab, after.tabs),
+                (FeedKind::Mention, tabs),
+                "{action:?}"
+            );
+        }
+
+        Ok(())
     }
 
     /// The source itself needs a media player, so what is checked is that it is asked
