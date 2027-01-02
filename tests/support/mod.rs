@@ -424,6 +424,11 @@ impl World {
         Ok((world, gate))
     }
 
+    /// A relay on a port of the caller's choice.
+    pub async fn on_port(port: u16, me: Keys) -> Result<Self> {
+        Self::on(me, LocalRelay::builder().port(port)).await
+    }
+
     async fn on(me: Keys, relay: LocalRelayBuilder) -> Result<Self> {
         let relay = relay.build();
         relay.run().await?;

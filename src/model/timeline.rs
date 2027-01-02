@@ -16,19 +16,40 @@ use crate::{
 };
 
 pub enum Message {
-    NoteAddedToTab { event: Event, feed: FeedKind },
-    ReactionAdded { event: Event },
-    RepostAdded { event: Event },
-    ZapReceiptAdded { event: Event },
+    NoteAddedToTab {
+        event: Event,
+        feed: FeedKind,
+    },
+    ReactionAdded {
+        event: Event,
+    },
+    RepostAdded {
+        event: Event,
+    },
+    ZapReceiptAdded {
+        event: Event,
+    },
     PreviousItemSelected,
     NextItemSelected,
     FirstItemSelected,
     LastItemSelected,
-    ItemSelected { index: usize },
+    ItemSelected {
+        index: usize,
+    },
     ItemSelectionCleared,
-    TabAdded { feed: FeedKind },
-    TabRemoved { index: usize },
-    TabSelected { index: usize },
+    TabAdded {
+        feed: FeedKind,
+    },
+    TabRemoved {
+        index: usize,
+    },
+    /// The notes of a feed are going to be loaded anew.
+    FeedRestarted {
+        feed: FeedKind,
+    },
+    TabSelected {
+        index: usize,
+    },
     NextTabSelected,
     PreviousTabSelected,
 }
@@ -217,6 +238,11 @@ impl Timeline {
 
                 // Switch to the new tab
                 self.active_tab_index = self.last_tab_index();
+            }
+            Message::FeedRestarted { feed } => {
+                if let Some(index) = self.find_tab_by_feed(&feed) {
+                    self.tabs[index] = TimelineTab::new(feed);
+                }
             }
             Message::TabRemoved { index } => {
                 // Validate index

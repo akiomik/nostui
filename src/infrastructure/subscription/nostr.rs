@@ -1,16 +1,18 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
 
 use futures::{
+    future::pending,
     stream::{self, BoxStream, FuturesUnordered},
     StreamExt,
 };
 use nostr_sdk::prelude::*;
 use tears::SubscriptionSource;
 use tokio::sync::{mpsc, RwLock};
+use tokio::time::{sleep_until, Instant};
 
 use crate::domain::nostr::feed_filter::{
     home_feed_filters, home_load_more_filter, mention_feed_filters, mention_load_more_filter,
@@ -19,13 +21,70 @@ use crate::domain::nostr::feed_filter::{
 use crate::domain::nostr::FeedKind;
 use crate::model::nostr_gateway::{CommandError, Message, NostrCommand, PublishId};
 
+/// How long the relays are given to answer with the contact list before the home feed is
+/// started without it.
 const CONTACT_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn followings_from_latest_contact_list(events: &BTreeSet<Event>) -> Vec<PublicKey> {
-    events
-        .first()
-        .map(|event| event.tags.public_keys().collect())
-        .unwrap_or_default()
+/// How long the other relays are given once the first has sent a contact list later than
+/// that: they tend to come back together, and this one may hold an old list.
+const LATE_CONTACT_LIST_GRACE: Duration = Duration::from_secs(2);
+
+/// The search for the user's latest contact list.
+///
+/// A subscription rather than a fetch, since nostr-sdk sends it again to a relay that
+/// connects later. So a list is found whenever a relay that has one is reached.
+#[derive(Debug)]
+struct ContactListSearch {
+    subscription_id: SubscriptionId,
+    pubkey: PublicKey,
+    /// Relays that have not said yet whether they have one.
+    unanswered: HashSet<RelayUrl>,
+    latest: Option<Event>,
+}
+
+impl ContactListSearch {
+    /// Take a notification that belongs to the search, or hand it back.
+    fn take(&mut self, notification: ClientNotification) -> Option<ClientNotification> {
+        match &notification {
+            ClientNotification::Event {
+                subscription_id, ..
+            } if *subscription_id == self.subscription_id => None,
+            ClientNotification::Message { relay_url, message } => match message.as_ref() {
+                RelayMessage::Event {
+                    subscription_id,
+                    event,
+                } if **subscription_id == self.subscription_id => {
+                    self.consider(event);
+                    None
+                }
+                RelayMessage::EndOfStoredEvents(subscription_id)
+                | RelayMessage::Closed {
+                    subscription_id, ..
+                } if **subscription_id == self.subscription_id => {
+                    self.unanswered.remove(relay_url);
+                    None
+                }
+                _ => Some(notification),
+            },
+            _ => Some(notification),
+        }
+    }
+
+    fn consider(&mut self, event: &Event) {
+        if event.pubkey != self.pubkey || event.kind != Kind::ContactList {
+            return;
+        }
+        // Events sort newest first.
+        if self.latest.as_ref().is_none_or(|latest| event < latest) {
+            self.latest = Some(event.clone());
+        }
+    }
+
+    fn followings(&self) -> Option<Vec<PublicKey>> {
+        self.latest
+            .as_ref()
+            .map(|event| event.tags.public_keys().collect())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -66,70 +125,42 @@ impl NostrEvents {
         }
     }
 
-    /// Initialize the home feed subscription by fetching the contact list and subscribing to filters
-    /// Also caches the contact list for future use (e.g., loading more events)
-    /// Sends SubscriptionCreated messages for NostrState to track
-    async fn initialize_home_feed(
+    /// Subscribe to the home feed of these accounts and the user's own.
+    async fn start_home_feed(
         client: &Client,
         pubkey: PublicKey,
-        contact_list_cache: Arc<RwLock<Option<Vec<PublicKey>>>>,
+        followings: Vec<PublicKey>,
+        contact_list_cache: &RwLock<Option<Vec<PublicKey>>>,
         msg_tx: &mpsc::UnboundedSender<Message>,
-    ) -> BoxStream<'static, ClientNotification> {
-        let filter = Filter::new()
-            .author(pubkey)
-            .kind(Kind::ContactList)
-            .limit(1);
+    ) {
+        // Always include the user's own posts in the home feed,
+        // even if they don't follow themselves.
+        let authors = with_own_pubkey(followings, pubkey);
 
-        match client
-            .fetch_events(filter)
-            .timeout(CONTACT_LIST_TIMEOUT)
-            .await
-        {
-            Ok(events) => {
-                let mut followings = followings_from_latest_contact_list(&events);
-                // Always include the user's own posts in the home feed,
-                // even if they don't follow themselves.
-                followings = with_own_pubkey(followings, pubkey);
+        // Cached for loading older notes.
+        *contact_list_cache.write().await = Some(authors.clone());
 
-                // Cache the contact list (including own pubkey) for future use
-                {
-                    let mut cache = contact_list_cache.write().await;
-                    *cache = Some(followings.clone());
-                }
+        let [feed_backward_filter, feed_forward_filter, profile_filter] =
+            home_feed_filters(authors, Timestamp::now());
 
-                let [feed_backward_filter, feed_forward_filter, profile_filter] =
-                    home_feed_filters(followings, Timestamp::now());
+        // Subscribe to both feed and profile data concurrently
+        let result = tokio::try_join!(
+            client.subscribe(feed_backward_filter),
+            client.subscribe(feed_forward_filter),
+            client.subscribe(profile_filter)
+        );
 
-                // Subscribe to both feed and profile data concurrently
-                let result = tokio::try_join!(
-                    client.subscribe(feed_backward_filter),
-                    client.subscribe(feed_forward_filter),
-                    client.subscribe(profile_filter)
-                );
-
-                if let Ok((sub_id1, sub_id2, sub_id3)) = result {
-                    // Send SubscriptionCreated messages for NostrState to track
-                    let feed = FeedKind::Home;
+        match result {
+            Ok((backward, forward, profile)) => {
+                // Send SubscriptionCreated messages for NostrState to track
+                for subscription_id in [backward.value, forward.value, profile.value] {
                     let _ = msg_tx.send(Message::SubscriptionCreated {
-                        feed: feed.clone(),
-                        subscription_id: sub_id1.value,
-                    });
-                    let _ = msg_tx.send(Message::SubscriptionCreated {
-                        feed: feed.clone(),
-                        subscription_id: sub_id2.value,
-                    });
-                    let _ = msg_tx.send(Message::SubscriptionCreated {
-                        feed,
-                        subscription_id: sub_id3.value,
+                        feed: FeedKind::Home,
+                        subscription_id,
                     });
                 }
-
-                client.notifications()
             }
-            Err(_) => {
-                // If initialization fails, still create notifications channel for commands
-                client.notifications()
-            }
+            Err(e) => log::error!("Failed to subscribe to the home feed: {e}"),
         }
     }
 
@@ -451,10 +482,27 @@ impl NostrEvents {
         msg_tx: mpsc::UnboundedSender<Message>,
         mut cmd_rx: mpsc::UnboundedReceiver<NostrCommand>,
     ) {
-        // Initialize the home feed subscription
-        let mut notifications =
-            Self::initialize_home_feed(&client, pubkey, Arc::clone(&contact_list_cache), &msg_tx)
-                .await;
+        // Before subscribing to anything, or the first answers would be missed.
+        let mut notifications = client.notifications();
+
+        let subscription_id = SubscriptionId::generate();
+        let mut search = Some(ContactListSearch {
+            subscription_id: subscription_id.clone(),
+            pubkey,
+            unanswered: client.relays().await.into_keys().collect(),
+            latest: None,
+        });
+        let filter = Filter::new()
+            .author(pubkey)
+            .kind(Kind::ContactList)
+            .limit(1);
+        if let Err(e) = client.subscribe(filter).with_id(subscription_id).await {
+            log::error!("Failed to ask for the contact list: {e}");
+        }
+        // When to stop waiting for more answers. `None` once the home feed has started
+        // without a list, until one arrives.
+        let mut deadline = Some(Instant::now() + CONTACT_LIST_TIMEOUT);
+        let mut started = false;
 
         // Polled by this loop rather than spawned, so they end with it.
         let mut publishes = FuturesUnordered::new();
@@ -462,10 +510,47 @@ impl NostrEvents {
         let shut_down = loop {
             tokio::select! {
                 Some(()) = publishes.next() => {}
+                // The search for the contact list is over, or has to go on without one
+                () = async {
+                    match (&search, deadline) {
+                        (Some(search), _) if search.unanswered.is_empty() => {}
+                        (Some(_), Some(deadline)) => sleep_until(deadline).await,
+                        _ => pending().await,
+                    }
+                } => {
+                    let Some(found) = search.take() else { continue };
+                    let followings = found.followings();
+                    let missing = followings.is_none() && !found.unanswered.is_empty();
+
+                    if started {
+                        let _ = msg_tx.send(Message::HomeFeedRestarted);
+                    }
+                    Self::start_home_feed(&client, pubkey, followings.unwrap_or_default(), &contact_list_cache, &msg_tx).await;
+
+                    if missing {
+                        let _ = msg_tx.send(Message::ContactListMissing);
+                        started = true;
+                        deadline = None;
+                        search = Some(found);
+                    } else if let Err(e) = client.unsubscribe(&found.subscription_id).await {
+                        log::warn!("Failed to end the search for the contact list: {e}");
+                    }
+                }
                 // Handle incoming notifications from relays
                 notification = notifications.next() => {
                     match notification {
                         Some(notif) => {
+                            let notif = match search.as_mut() {
+                                Some(search) => {
+                                    let rest = search.take(notif);
+                                    if deadline.is_none() && search.latest.is_some() {
+                                        deadline = Some(Instant::now() + LATE_CONTACT_LIST_GRACE);
+                                    }
+                                    rest
+                                }
+                                None => Some(notif),
+                            };
+                            let Some(notif) = notif else { continue };
                             if msg_tx.send(Message::Notification(Box::new(notif))).is_err() {
                                 // Receiver dropped, exit loop
                                 break false;
@@ -744,29 +829,77 @@ mod tests {
         assert!(cmd_tx.send(NostrCommand::Shutdown).is_err());
     }
 
+    fn contact_list(author: &Keys, following: &Keys, created_at: u64) -> Event {
+        EventBuilder::new(Kind::ContactList, "")
+            .tags([Tag::public_key(following.public_key())])
+            .custom_created_at(Timestamp::from(created_at))
+            .finalize(author)
+            .expect("valid contact list event")
+    }
+
+    fn search(author: &Keys) -> ContactListSearch {
+        ContactListSearch {
+            subscription_id: SubscriptionId::new("contacts"),
+            pubkey: author.public_key(),
+            unanswered: HashSet::from([relay_url("wss://a.example"), relay_url("wss://b.example")]),
+            latest: None,
+        }
+    }
+
+    fn message(from: &str, message: RelayMessage<'static>) -> ClientNotification {
+        ClientNotification::Message {
+            relay_url: relay_url(from),
+            message: Box::new(message),
+        }
+    }
+
     #[test]
     fn followings_use_only_the_latest_contact_list() {
         let author = Keys::generate();
-        let unfollowed = Keys::generate();
-        let following = Keys::generate();
+        let (unfollowed, following) = (Keys::generate(), Keys::generate());
+        let old = contact_list(&author, &unfollowed, 1);
+        let latest = contact_list(&author, &following, 2);
+        // Newer than both, and somebody else's.
+        let foreign = contact_list(&unfollowed, &unfollowed, 3);
 
-        let old_contact_list = EventBuilder::new(Kind::ContactList, "")
-            .tags([Tag::public_key(unfollowed.public_key())])
-            .custom_created_at(Timestamp::from(1))
-            .finalize(&author)
-            .expect("valid contact list event");
-        let latest_contact_list = EventBuilder::new(Kind::ContactList, "")
-            .tags([Tag::public_key(following.public_key())])
-            .custom_created_at(Timestamp::from(2))
-            .finalize(&author)
-            .expect("valid contact list event");
+        for order in [[&old, &latest, &foreign], [&foreign, &latest, &old]] {
+            let mut search = search(&author);
+            assert_eq!(search.followings(), None);
+            for event in order {
+                let event = message(
+                    "wss://a.example",
+                    RelayMessage::event(search.subscription_id.clone(), event.clone()),
+                );
+                assert_eq!(search.take(event), None);
+            }
 
-        let events = BTreeSet::from([old_contact_list, latest_contact_list]);
+            assert_eq!(search.followings(), Some(vec![following.public_key()]));
+        }
+    }
 
-        assert_eq!(
-            followings_from_latest_contact_list(&events),
-            vec![following.public_key()]
+    #[test]
+    fn a_relay_has_answered_the_search_when_it_ends_that_subscription_and_no_other() {
+        let mut search = search(&Keys::generate());
+        let id = search.subscription_id.clone();
+        let other = message(
+            "wss://b.example",
+            RelayMessage::eose(SubscriptionId::new("other")),
         );
+
+        assert_eq!(search.take(other.clone()), Some(other));
+        assert_eq!(
+            search.take(message("wss://a.example", RelayMessage::eose(id.clone()))),
+            None
+        );
+        assert_eq!(
+            search.unanswered,
+            HashSet::from([relay_url("wss://b.example")])
+        );
+        assert_eq!(
+            search.take(message("wss://b.example", RelayMessage::closed(id, "no"))),
+            None
+        );
+        assert_eq!(search.unanswered, HashSet::new());
     }
 
     #[tokio::test]

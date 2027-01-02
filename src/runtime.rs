@@ -532,6 +532,10 @@ impl<'a> TearsApp<'a> {
                 feed,
                 subscription_id,
             } => self.state.track_subscription_created(feed, subscription_id),
+            NostrSubscriptionMessage::HomeFeedRestarted => self.state.restart_home_feed(),
+            NostrSubscriptionMessage::ContactListMissing => {
+                self.state.notify_contact_list_missing()
+            }
             NostrSubscriptionMessage::EventPublished { id, result } => {
                 self.state.resolve_publish(id, result)
             }

@@ -85,4 +85,10 @@ pub enum Message {
         feed: FeedKind,
         subscription_id: SubscriptionId,
     },
+    /// The home feed is about to be subscribed to anew, now that it is known whom the user
+    /// follows: what it holds and its subscriptions so far are to be dropped.
+    HomeFeedRestarted,
+    /// Not every relay has answered, and none of those that did knows whom the user
+    /// follows. The home feed holds only their own notes until a `HomeFeedRestarted`.
+    ContactListMissing,
 }

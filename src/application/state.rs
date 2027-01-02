@@ -1004,6 +1004,32 @@ impl<'a> AppState<'a> {
         Command::none()
     }
 
+    /// Empty the home feed and end its subscriptions, since its authors have changed.
+    ///
+    /// Emptied, because older notes are loaded from the oldest one on: notes of the new
+    /// authors that are newer than that would be skipped for good.
+    pub fn restart_home_feed(&mut self) -> Command<AppMsg> {
+        let feed = FeedKind::Home;
+        let _ = self
+            .timeline
+            .update(TimelineMessage::FeedRestarted { feed: feed.clone() });
+        let outcome = self.nostr.update(NostrMessage::SubscriptionClosed { feed });
+        let _ = self.dispatch_nostr(outcome);
+        self.set_status("Home", "loaded");
+        Command::none()
+    }
+
+    /// Say why the home feed shows nobody but the user, in place of "loaded".
+    pub fn notify_contact_list_missing(&mut self) -> Command<AppMsg> {
+        log::warn!("No relay has sent the contact list; the home feed has only own notes");
+        self.startup.mark_completed();
+        self.set_status_error(
+            "Home",
+            "the people you follow are not known yet, showing only your notes",
+        );
+        Command::none()
+    }
+
     /// Show that the Nostr subscription was shut down.
     pub fn notify_subscription_shutdown(&mut self) -> Command<AppMsg> {
         log::info!("Nostr subscription shut down");
@@ -1794,6 +1820,38 @@ mod tests {
         // No tab owns the subscription, so the event is dropped, but the
         // "loaded" status is still shown while starting up.
         assert_eq!(state.timeline.len(), 0);
+        assert_eq!(state.status_bar.message(), Some("[Home] loaded"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_restarted_home_feed_is_emptied_and_its_old_subscriptions_are_ended() -> Result<()> {
+        let (mut state, mut rx) = connected_state();
+        let keys = Keys::generate();
+        let old = SubscriptionId::new("old");
+        let _ = state.track_subscription_created(FeedKind::Home, old.clone());
+        let _ = state.notify_contact_list_missing();
+        let event = create_text_note(&keys, "mine", Timestamp::from(1000))?;
+        let _ = state.route_relay_event(&old, event);
+        assert_eq!(state.timeline.len(), 1);
+        assert_eq!(
+            state.status_bar.message(),
+            Some("[ERR: Home] the people you follow are not known yet, showing only your notes"),
+            "an own note does not make the feed a loaded one"
+        );
+
+        let _ = state.restart_home_feed();
+
+        assert_eq!(state.timeline.len(), 0);
+        assert_eq!(state.timeline.oldest_timestamp(), None);
+        assert!(!state.nostr.is_subscribed(&FeedKind::Home));
+        assert_eq!(
+            rx.try_recv(),
+            Ok(NostrCommand::Unsubscribe {
+                subscription_ids: vec![old]
+            })
+        );
         assert_eq!(state.status_bar.message(), Some("[Home] loaded"));
 
         Ok(())

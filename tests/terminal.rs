@@ -572,6 +572,32 @@ async fn a_relay_that_is_not_there_leaves_nostui_usable() -> Result<()> {
     Ok(())
 }
 
+/// Starting nostui before the network is up. Takes until nostr-sdk tries the relay again,
+/// which is ten seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn followed_accounts_appear_once_a_relay_that_was_late_is_there() -> Result<()> {
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let me = Keys::generate();
+    let Ok(nsec) = me.secret_key().to_bech32();
+    let nostui = Nostui::start(&format!(
+        r#"{{"key": "{nsec}", "relays": ["ws://127.0.0.1:{port}"]}}"#
+    ))?;
+    nostui.wait_for_text("[ERR: Home] the people you follow are not known yet");
+
+    let world = World::on_port(port, me).await?;
+    let alice = Keys::generate();
+    world.follow(&[&alice]).await?;
+    world
+        .note(&alice, "a note from a followed account", 20)
+        .await?;
+
+    nostui.wait_for("her note, and the bar not in error", |screen| {
+        screen.contains("a note from a followed account") && screen.contains("[Home] loaded")
+    });
+
+    Ok(())
+}
+
 /// The track can only arrive through a source opened after the first one failed, and
 /// nobody presses a key to help it along (#529).
 #[cfg(target_os = "linux")]
