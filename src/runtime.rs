@@ -229,12 +229,9 @@ impl<'a> TearsApp<'a> {
                 // `CLOSE`, since disconnecting ends them at the relay anyway — and nothing
                 // at all if the gateway is already disconnected.
                 //
-                // This cannot cut a publish short, even though the worker handles
-                // `Shutdown` by disconnecting and a disconnect does abort a pending `OK`
-                // wait. Every command shares one FIFO channel and the worker awaits each
-                // one inline, so while a `SendEventBuilder` is in flight the loop is inside
-                // `handle_command` rather than at its `select!`, and a `Shutdown` queued
-                // behind it is not dequeued until that send resolves.
+                // This cannot cut a publish short, though a disconnect does abort a pending
+                // `OK` wait: on `Shutdown` the worker disconnects only once every publish
+                // it was given before has its answer.
                 //
                 // What the send is not safe from is the exit itself. The quit applies
                 // synchronously since tears 0.11, so `run` can return while the worker — a
@@ -535,6 +532,10 @@ impl<'a> TearsApp<'a> {
                 feed,
                 subscription_id,
             } => self.state.track_subscription_created(feed, subscription_id),
+            NostrSubscriptionMessage::HomeFeedRestarted => self.state.restart_home_feed(),
+            NostrSubscriptionMessage::ContactListMissing => {
+                self.state.notify_contact_list_missing()
+            }
             NostrSubscriptionMessage::EventPublished { id, result } => {
                 self.state.resolve_publish(id, result)
             }
@@ -735,6 +736,26 @@ mod tests {
         app.state.startup.mark_completed();
         let _ = app.update(AppMsg::Timeline(TimelineMsg::Deselect));
         assert_eq!(app.state.status_bar.message(), None);
+    }
+
+    /// The bar is not left on "loading...", nor the timeline deaf to keys, when nobody
+    /// knows whom the user follows.
+    #[test]
+    fn a_missing_contact_list_ends_startup_and_a_found_one_ends_the_error() {
+        let mut app = create_test_app();
+
+        for (message, bar) in [
+            (
+                NostrSubscriptionMessage::ContactListMissing,
+                "[ERR: Home] the people you follow are not known yet, showing only your notes",
+            ),
+            (NostrSubscriptionMessage::HomeFeedRestarted, "[Home] loaded"),
+        ] {
+            let _ = app.update(AppMsg::Nostr(NostrMsg::SubscriptionMessage(message)));
+
+            assert!(!app.state.startup.is_in_progress());
+            assert_eq!(app.state.status_bar.message(), Some(bar));
+        }
     }
 
     #[test]

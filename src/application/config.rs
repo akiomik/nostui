@@ -3,7 +3,7 @@ pub mod styles;
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use config::{builder::DefaultState, ConfigBuilder, ConfigError, Source, Value};
 use nostr_sdk::prelude::{Keys, PublicKey};
@@ -132,7 +132,9 @@ impl Credentials {
                 .map_err(|_| ConfigError::Message("`privatekey` is not a valid nsec".to_owned()));
         }
 
-        Err(ConfigError::NotFound("key".to_owned()))
+        Err(ConfigError::Message(
+            "`key` is not set. It takes your nsec, or an npub to start read-only".to_owned(),
+        ))
     }
 
     /// What keeps these from working in 0.3.0. A `privatekey` beside a `key` does not.
@@ -177,6 +179,26 @@ fn written_in(value: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// What to add to an error about the key: the files it was looked for in.
+///
+/// INI takes a line of JSON for a setting with an odd name, so the object that the
+/// no-configuration error shows can be in such a file without a word about it
+/// ([#578](https://github.com/akiomik/nostui/issues/578)).
+fn read_from(files: &[PathBuf]) -> String {
+    let mut lines = String::new();
+    for file in files {
+        lines.push_str(&format!("\nRead from {}", file.display()));
+        let is_ini = file.extension().is_some_and(|extension| extension == "ini");
+        if is_ini && fs::read_to_string(file).is_ok_and(|text| text.trim_start().starts_with('{')) {
+            lines.push_str(&format!(
+                ", which holds JSON. Rename it to {EXAMPLE_FILE}: in this one, write `key = nsec1...`"
+            ));
+        }
+    }
+
+    lines
+}
+
 /// The configuration files in `config_dir`, or what to tell someone who has none.
 ///
 /// Each one is read rather than asked about. `Path::exists` answers `false` for a file it
@@ -184,9 +206,11 @@ fn written_in(value: &Value) -> String {
 /// so either way a file its owner can see was passed over in silence
 /// ([#584](https://github.com/akiomik/nostui/issues/584)). Only "not found" means absent
 /// here; whatever else the system answers is repeated, with no guess at whose fault it is.
-fn find_files(config_dir: &Path) -> Result<ConfigBuilder<DefaultState>, ConfigError> {
+fn find_files(
+    config_dir: &Path,
+) -> Result<(ConfigBuilder<DefaultState>, Vec<PathBuf>), ConfigError> {
     let mut builder = config::Config::builder();
-    let mut found_config = false;
+    let mut found = Vec::new();
     let mut unreadable = Vec::new();
 
     for (file, format) in &CONFIG_FILES {
@@ -194,7 +218,7 @@ fn find_files(config_dir: &Path) -> Result<ConfigBuilder<DefaultState>, ConfigEr
 
         match fs::read(&path) {
             Ok(_) => {
-                found_config = true;
+                found.push(path.clone());
                 builder =
                     builder.add_source(config::File::from(path).format(*format).required(false));
             }
@@ -203,8 +227,8 @@ fn find_files(config_dir: &Path) -> Result<ConfigBuilder<DefaultState>, ConfigEr
         }
     }
 
-    if found_config && unreadable.is_empty() {
-        return Ok(builder);
+    if !found.is_empty() && unreadable.is_empty() {
+        return Ok((builder, found));
     }
 
     // One binding for both, so stderr and the log cannot come to call the same failure
@@ -219,7 +243,7 @@ fn find_files(config_dir: &Path) -> Result<ConfigBuilder<DefaultState>, ConfigEr
             config_dir.display()
         )
     };
-    let advice = if found_config {
+    let advice = if !found.is_empty() {
         "nostui combines every configuration file in that directory, so it does not start \
          without one of them. Make it readable, or remove it."
             .to_owned()
@@ -252,8 +276,8 @@ impl Config {
     }
 
     fn load(config_dir: &Path) -> Result<Loaded, ConfigError> {
-        let (mut config, credentials, user, mut warnings) =
-            Self::read(&find_files(config_dir)?.build()?)?;
+        let (builder, files) = find_files(config_dir)?;
+        let (mut config, credentials, user, mut warnings) = Self::read(&builder.build()?)?;
         let (defaults, _, default_keybindings, _) = Self::read(
             &config::Config::builder()
                 .add_source(config::File::from_str(CONFIG, config::FileFormat::Json5))
@@ -273,7 +297,9 @@ impl Config {
 
         Ok(Loaded {
             config,
-            identity: credentials.identity()?,
+            identity: credentials
+                .identity()
+                .map_err(|e| ConfigError::Message(format!("{e}{}", read_from(&files))))?,
             warnings,
         })
     }
@@ -577,11 +603,16 @@ mod tests {
 
     #[test]
     fn a_privatekey_that_does_not_parse_is_an_error_under_its_own_name() -> eyre::Result<()> {
-        let error = ConfigDir::new("privatekey-typo")?
-            .with("config.json", r#"{"privatekey": "nsec1typo"}"#)?
-            .error()?;
+        let dir = ConfigDir::new("privatekey-typo")?
+            .with("config.json", r#"{"privatekey": "nsec1typo"}"#)?;
 
-        assert_eq!(error, "`privatekey` is not a valid nsec");
+        assert_eq!(
+            dir.error()?,
+            format!(
+                "`privatekey` is not a valid nsec\nRead from {}",
+                dir.0.join("config.json").display()
+            )
+        );
 
         Ok(())
     }
@@ -620,28 +651,60 @@ mod tests {
         #[case] key: &str,
         #[case] expected: &str,
     ) -> eyre::Result<()> {
-        let error = ConfigDir::new(key)?
-            .with(
-                "config.json",
-                &format!(
-                    r#"{{"key": "{key}", "privatekey": "{}"}}"#,
-                    nsec(&Keys::generate())?
-                ),
-            )?
-            .error()?;
+        // Not named after the key, which the error must not repeat.
+        let case = if key.starts_with("npub") {
+            "npub-typo"
+        } else {
+            "key-typo"
+        };
+        let dir = ConfigDir::new(case)?.with(
+            "config.json",
+            &format!(
+                r#"{{"key": "{key}", "privatekey": "{}"}}"#,
+                nsec(&Keys::generate())?
+            ),
+        )?;
 
-        assert_eq!(error, expected);
+        assert_eq!(
+            dir.error()?,
+            format!(
+                "{expected}\nRead from {}",
+                dir.0.join("config.json").display()
+            )
+        );
 
         Ok(())
     }
 
     #[test]
     fn a_configuration_without_a_key_says_which_field_is_missing() -> eyre::Result<()> {
-        let error = ConfigDir::new("no-key")?
-            .with("config.json", "{}")?
-            .error()?;
+        let dir = ConfigDir::new("no-key")?
+            .with("config.json", r#"{"kye": "nsec1typo"}"#)?
+            .with("config.toml", "")?;
 
-        assert_eq!(error, r#"missing configuration field "key""#);
+        assert_eq!(
+            dir.error()?,
+            format!(
+                "`key` is not set. It takes your nsec, or an npub to start read-only\n\
+                 Read from {}\nRead from {}",
+                dir.0.join("config.json").display(),
+                dir.0.join("config.toml").display()
+            )
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn json_in_an_ini_file_is_told_from_a_key_that_is_missing() -> eyre::Result<()> {
+        for (text, holds_json) in [(r#"{"key": "nsec1..."}"#, true), ("kye = nsec1", false)] {
+            let error = ConfigDir::new("json-in-ini")?
+                .with("config.ini", text)?
+                .error()?;
+
+            assert!(error.contains("`key` is not set"), "{error}");
+            assert_eq!(error.contains("holds JSON"), holds_json, "{error}");
+        }
 
         Ok(())
     }

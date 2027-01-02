@@ -1,7 +1,9 @@
+use std::collections::VecDeque;
+
 use crossterm::event::KeyEvent;
 use nostr_sdk::prelude::*;
 use ratatui::widgets::{Block, Borders};
-use tui_textarea::TextArea;
+use tui_textarea::{CursorMove, TextArea};
 
 use crate::domain::{nostr::Profile, text::shorten_npub};
 
@@ -16,16 +18,46 @@ pub enum Message {
     ComposingCanceled,
     /// The draft was handed over to be published, so the composer is done with it.
     DraftSubmitted,
+    /// A draft that was handed over could not be published.
+    DraftReturned {
+        draft: Box<Draft>,
+    },
     KeyEventReceived {
         event: KeyEvent,
     },
 }
 
+/// The note being replied to, and what the composer calls its author.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplyTarget {
+    event: Event,
+    author: String,
+}
+
+/// A draft as it was handed over to be published: all it takes to offer it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    content: String,
+    reply_to: Option<ReplyTarget>,
+    /// Every content this was sent with, and the time each was dated.
+    ///
+    /// A failure only says that no relay confirmed it, and one may have it all the same.
+    /// The same content under the same date is the same event, which a relay keeps once.
+    sent: Vec<(String, Timestamp)>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Editor<'a> {
-    reply_to: Option<Event>,
+    reply_to: Option<ReplyTarget>,
     is_active: bool,
     textarea: TextArea<'a>,
+    /// [`Draft::sent`] of the draft in the composer. Empty unless it was returned.
+    sent: Vec<(String, Timestamp)>,
+    /// Drafts that could not be published, in the order they are offered again.
+    ///
+    /// Apart from the one in the composer, so that a failure never touches what somebody
+    /// is writing or has put away.
+    returned: VecDeque<Draft>,
 }
 
 impl<'a> Editor<'a> {
@@ -40,7 +72,30 @@ impl<'a> Editor<'a> {
 
     /// Returns the event being replied to, if any
     pub fn reply_target(&self) -> Option<&Event> {
-        self.reply_to.as_ref()
+        self.reply_to.as_ref().map(|target| &target.event)
+    }
+
+    /// What is in the composer as a draft to hand over, and the time to date it.
+    ///
+    /// That is `now`, unless the same draft was sent before: then it is the time it was first
+    /// dated, which makes it the same event.
+    pub fn draft_to_send(&self, now: Timestamp) -> (Draft, Timestamp) {
+        let content = self.get_content();
+        let mut sent = self.sent.clone();
+        let date = match sent.iter().find(|(earlier, _)| *earlier == content) {
+            Some((_, date)) => *date,
+            None => {
+                sent.push((content.clone(), now));
+                now
+            }
+        };
+
+        let draft = Draft {
+            content,
+            reply_to: self.reply_to.clone(),
+            sent,
+        };
+        (draft, date)
     }
 
     /// Returns the textarea
@@ -72,43 +127,106 @@ impl<'a> Editor<'a> {
 
     pub fn update(&mut self, message: Message) {
         match message {
-            // Neither of these two touches the draft: what was typed before the composer
-            // was closed is there again, and goes to whatever it was opened for this time.
+            // Neither of these two touches a draft that was closed: it is there again, and
+            // goes to whatever the composer was opened for this time. A returned draft is
+            // offered only when there is none, and stays what it was sent as. A new note
+            // gets any of them, and a reply only one to the same note: text for somebody
+            // else has no business there.
             Message::ComposingStarted => {
-                let block = Block::default()
-                    .borders(Borders::ALL)
-                    .title("New note: Press ESC to close");
-                self.textarea.set_block(block);
-                self.is_active = true;
-                self.reply_to = None;
+                self.put_returned_draft_back();
+                if self.is_blank() {
+                    if let Some(draft) = self.returned.pop_front() {
+                        self.open_returned(draft);
+                        return;
+                    }
+                }
+                self.open(None);
             }
             Message::ReplyStarted { to, profile } => {
-                let reply_target_name =
-                    profile.map(|profile| profile.name()).unwrap_or_else(|| {
-                        let Ok(npub) = to.pubkey.to_bech32();
-                        shorten_npub(npub)
+                self.put_returned_draft_back();
+                if self.is_blank() {
+                    let same_target = self.returned.iter().position(|draft| {
+                        draft
+                            .reply_to
+                            .as_ref()
+                            .is_some_and(|target| target.event.id == to.id)
                     });
-                let block = Block::default().borders(Borders::ALL).title(format!(
-                    "Replying to {reply_target_name}: Press ESC to close"
-                ));
-                self.textarea.set_block(block);
-                self.is_active = true;
-                self.reply_to = Some(*to);
+                    if let Some(draft) = same_target.and_then(|index| self.returned.remove(index)) {
+                        self.open_returned(draft);
+                        return;
+                    }
+                }
+                let author = profile.map(|profile| profile.name()).unwrap_or_else(|| {
+                    let Ok(npub) = to.pubkey.to_bech32();
+                    shorten_npub(npub)
+                });
+                self.open(Some(ReplyTarget { event: *to, author }));
             }
             Message::ComposingCanceled => {
+                self.put_returned_draft_back();
                 self.is_active = false;
             }
             Message::DraftSubmitted => {
                 self.clear_content();
                 self.is_active = false;
                 self.reply_to = None;
+                self.sent.clear();
             }
+            Message::DraftReturned { draft } => self.returned.push_back(*draft),
             Message::KeyEventReceived { event } => {
                 if self.is_active {
                     self.textarea.input(event);
                 }
             }
         }
+    }
+
+    fn is_blank(&self) -> bool {
+        self.get_content().trim().is_empty()
+    }
+
+    /// Open the composer on what is in it.
+    fn open(&mut self, reply_to: Option<ReplyTarget>) {
+        let retry = !self.sent.is_empty();
+        let title = match (&reply_to, retry) {
+            (None, false) => String::from("New note"),
+            (None, true) => String::from("Retry note"),
+            (Some(target), false) => format!("Replying to {}", target.author),
+            (Some(target), true) => format!("Retry reply to {}", target.author),
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(format!("{title}: Press ESC to close"));
+        self.textarea.set_block(block);
+        self.is_active = true;
+        self.reply_to = reply_to;
+    }
+
+    fn open_returned(&mut self, draft: Draft) {
+        self.textarea = TextArea::from(draft.content.split('\n'));
+        self.textarea.move_cursor(CursorMove::Bottom);
+        self.textarea.move_cursor(CursorMove::End);
+        self.sent = draft.sent;
+        self.open(draft.reply_to);
+    }
+
+    /// Take a returned draft out of the composer, to be the next one offered. One that was
+    /// emptied is done with.
+    fn put_returned_draft_back(&mut self) {
+        if self.sent.is_empty() {
+            return;
+        }
+
+        if !self.is_blank() {
+            self.returned.push_front(Draft {
+                content: self.get_content(),
+                reply_to: self.reply_to.take(),
+                sent: self.sent.clone(),
+            });
+        }
+        self.sent.clear();
+        self.reply_to = None;
+        self.clear_content();
     }
 }
 
@@ -324,6 +442,161 @@ mod tests {
         assert_eq!(editor.reply_target(), None);
         editor.update(Message::ComposingStarted);
         assert_eq!(editor.get_content(), "");
+    }
+
+    fn type_text(editor: &mut Editor<'_>, text: &str) {
+        for c in text.chars() {
+            editor.update(Message::KeyEventReceived {
+                event: create_key_event(KeyCode::Char(c)),
+            });
+        }
+    }
+
+    fn reply_to(event: &Event) -> Message {
+        Message::ReplyStarted {
+            to: Box::new(event.clone()),
+            profile: Box::new(None),
+        }
+    }
+
+    /// Open with `opened_by`, type `text`, submit at `date`, and have it fail.
+    fn fail_to_publish(editor: &mut Editor<'_>, opened_by: Message, text: &str, date: u64) {
+        editor.update(opened_by);
+        type_text(editor, text);
+        let (draft, _) = editor.draft_to_send(Timestamp::from(date));
+        editor.update(Message::DraftSubmitted);
+        editor.update(Message::DraftReturned {
+            draft: Box::new(draft),
+        });
+    }
+
+    #[test]
+    fn returned_drafts_are_offered_in_order_each_as_what_it_was() {
+        let event = create_test_event();
+        let mut editor = Editor::new();
+        fail_to_publish(&mut editor, reply_to(&event), "reply", 1);
+        // By `r` on another note, since `n` would offer the one above.
+        fail_to_publish(&mut editor, reply_to(&create_test_event()), "other", 2);
+        assert!(!editor.is_active(), "a failure does not open the composer");
+
+        editor.update(Message::ComposingStarted);
+        assert_eq!(editor.get_content(), "reply");
+        assert_eq!(editor.reply_target(), Some(&event));
+        editor.update(Message::DraftSubmitted);
+
+        editor.update(Message::ComposingStarted);
+        assert_eq!(editor.get_content(), "other");
+        editor.update(Message::DraftSubmitted);
+
+        editor.update(Message::ComposingStarted);
+        assert_eq!(editor.get_content(), "");
+        assert_eq!(editor.reply_target(), None);
+    }
+
+    #[test]
+    fn a_returned_draft_touches_neither_an_open_draft_nor_one_put_away() {
+        for put_away in [false, true] {
+            let mut editor = Editor::new();
+            editor.update(Message::ComposingStarted);
+            type_text(&mut editor, "failed");
+            let (draft, _) = editor.draft_to_send(Timestamp::from(1));
+            editor.update(Message::DraftSubmitted);
+
+            editor.update(Message::ComposingStarted);
+            type_text(&mut editor, "mine");
+            if put_away {
+                editor.update(Message::ComposingCanceled);
+            }
+            editor.update(Message::DraftReturned {
+                draft: Box::new(draft),
+            });
+            if put_away {
+                editor.update(Message::ComposingStarted);
+            }
+
+            assert!(editor.is_active());
+            assert_eq!(editor.get_content(), "mine");
+            editor.update(Message::DraftSubmitted);
+            editor.update(Message::ComposingStarted);
+            assert_eq!(editor.get_content(), "failed");
+        }
+    }
+
+    #[test]
+    fn a_reply_is_offered_only_a_returned_reply_to_the_same_note() {
+        let (event, other) = (create_test_event(), create_test_event());
+        let mut editor = Editor::new();
+        fail_to_publish(&mut editor, Message::ComposingStarted, "note", 1);
+        fail_to_publish(&mut editor, reply_to(&event), "reply", 2);
+
+        editor.update(reply_to(&other));
+        assert_eq!(editor.get_content(), "");
+        assert_eq!(editor.reply_target(), Some(&other));
+        editor.update(Message::ComposingCanceled);
+
+        editor.update(reply_to(&event));
+        assert_eq!(editor.get_content(), "reply");
+        assert_eq!(editor.reply_target(), Some(&event));
+    }
+
+    #[test]
+    fn a_returned_draft_that_is_closed_keeps_its_edits_and_its_target() {
+        let event = create_test_event();
+        let mut editor = Editor::new();
+        fail_to_publish(&mut editor, reply_to(&event), "two\nlines", 1);
+
+        editor.update(Message::ComposingStarted);
+        type_text(&mut editor, "!");
+        editor.update(Message::ComposingCanceled);
+        // Opened for something else in between, which must not inherit it.
+        editor.update(reply_to(&create_test_event()));
+        assert_eq!(editor.get_content(), "");
+        editor.update(Message::ComposingCanceled);
+
+        editor.update(Message::ComposingStarted);
+        assert_eq!(editor.get_content(), "two\nlines!");
+        assert_eq!(editor.reply_target(), Some(&event));
+    }
+
+    #[test]
+    fn a_returned_draft_that_was_emptied_is_not_offered_again() {
+        let mut editor = Editor::new();
+        fail_to_publish(&mut editor, reply_to(&create_test_event()), "x", 1);
+
+        editor.update(Message::ComposingStarted);
+        editor.update(Message::KeyEventReceived {
+            event: create_key_event(KeyCode::Backspace),
+        });
+        editor.update(Message::ComposingCanceled);
+
+        editor.update(Message::ComposingStarted);
+        assert_eq!(editor.get_content(), "");
+        assert_eq!(editor.reply_target(), None);
+    }
+
+    /// Including by way of another: any of them may be on a relay.
+    #[test]
+    fn only_content_that_was_sent_before_keeps_its_date() {
+        let mut editor = Editor::new();
+        fail_to_publish(&mut editor, Message::ComposingStarted, "a", 1);
+        fail_to_publish(&mut editor, Message::ComposingStarted, "b", 2);
+
+        editor.update(Message::ComposingStarted);
+        let now = Timestamp::from(3);
+        assert_eq!(editor.get_content(), "ab");
+        assert_eq!(editor.draft_to_send(now).1, Timestamp::from(2));
+        editor.update(Message::KeyEventReceived {
+            event: create_key_event(KeyCode::Backspace),
+        });
+        assert_eq!(editor.draft_to_send(now).1, Timestamp::from(1));
+        type_text(&mut editor, "c");
+        assert_eq!(editor.draft_to_send(now).1, now);
+
+        // Not the next note, even if it says the same.
+        editor.update(Message::DraftSubmitted);
+        editor.update(Message::ComposingStarted);
+        type_text(&mut editor, "ab");
+        assert_eq!(editor.draft_to_send(now).1, now);
     }
 
     #[test]
