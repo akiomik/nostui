@@ -77,5 +77,12 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 - The selection stays on the same note when an older one arrives
 - nostui no longer keeps a CPU core busy while it has nothing to do
 
+### Security
+
+- nostui refuses a relay whose certificate was issued through one of the eight
+  eMudhra intermediate authorities whose
+  [private keys were compromised](https://emudhra.we-have-a-problem.com/). The
+  v0.1.1 binaries accept one, so whoever holds such a key can pass for any relay
+
 [unreleased]: https://github.com/akiomik/nostui/compare/v0.1.1...HEAD
 [releases]: https://github.com/akiomik/nostui/releases
