@@ -17,7 +17,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 - Scrolling down past the last note loads older ones. The home timeline used to
   reach back five minutes from when nostui started and no further
 - `key` in the configuration, which takes an `npub` as well as an `nsec`. With
-  an `npub`, nostui is read-only
+  an `npub`, nostui is read-only. When `key` is set, `privatekey` is not used
+- **Breaking:** `config.yml` is read as well as `config.yaml`, which overrides it
 - `nip-38` in the configuration, which broadcasts the track you are playing as
   your music status. It is off unless you turn it on
 - A reply names the people it mentions, rather than showing only the ID of the
@@ -34,19 +35,32 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   the commit that v0.1.1 appended
 - **Breaking:** `Ctrl-c` and `Ctrl-d` no longer quit while you are writing a
   note. Close it with `Esc` first
+- **Breaking:** a keybinding that cannot work stops nostui from starting, with an
+  error that names it. That includes a sequence of keys such as `<z><x>`, which
+  v0.1.1 ran when the keys arrived close enough together
+- **Breaking:** a configuration file that exists and cannot be read stops nostui
+  from starting, rather than being skipped
+- **Breaking:** a blank `NOSTUI_CONFIG` or `NOSTUI_DATA` counts as unset, rather
+  than as the working directory
 - Your own notes are in the home timeline whether or not you follow yourself
 - Starting without a configuration file says where to create one and what to put
   in it
 
 ### Deprecated
 
-- `privatekey` in the configuration. Rename it to `key`
+- `privatekey` in the configuration. It will be removed in 0.3.0: rename it to
+  `key`
+- Keybindings to `Suspend`, `Tick`, `Render`, `Resume`, `Refresh` or `Help`. The
+  key does nothing and the log has a warning. From 0.3.0 they stop nostui from
+  starting
 
 ### Removed
 
 - **Breaking:** the `Suspend` action, and `Ctrl-z`, which was bound to it
 - **Breaking:** `-t` / `--tick-rate` and `-f` / `--frame-rate`. nostui now draws
   when something changes rather than at a fixed rate
+- `styles` in the configuration, which never changed what nostui draws. It is
+  ignored, with a warning in the log until 0.3.0
 - The row at the top of the screen that counted ticks and frames per second
 
 ### Fixed
