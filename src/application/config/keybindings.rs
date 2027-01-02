@@ -54,7 +54,7 @@ pub enum Action {
 
     // Tab management
     OpenAuthorTimeline,
-    OpenMentionTab,
+    OpenMentionTimeline,
     CloseCurrentTab,
     PrevTab,
     NextTab,

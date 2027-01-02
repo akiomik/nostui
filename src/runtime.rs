@@ -207,6 +207,17 @@ fn terminal_event_to_msg(event: Event) -> AppMsg {
     }
 }
 
+/// Whether `key` puts a character of its own in the draft, as a letter or a space does.
+///
+/// `Enter` and `Tab` do not count, although the text area has a use for both: submitting
+/// with `Enter` is a choice somebody makes on purpose, and cuts no word in half.
+fn types_a_character(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
 impl<'a> TearsApp<'a> {
     /// Handle system messages
     fn handle_system_msg(&mut self, msg: SystemMsg) -> Command<AppMsg> {
@@ -312,15 +323,31 @@ impl<'a> TearsApp<'a> {
 
     /// Handle key input in Composing mode
     fn handle_composing_mode_key(&mut self, key: KeyEvent) -> Command<AppMsg> {
-        // In composing mode, ignore all keybindings to allow normal text input
-        // This matches the old architecture behavior where 'q' is just a character,
-        // not a quit command. Only hardcoded special keys are processed.
+        // These two work whatever the configuration says, so that no configuration can
+        // leave somebody with a draft they can neither send nor close.
         match (key.code, key.modifiers) {
-            // Escape: cancel composing
-            (KeyCode::Esc, _) => self.update(AppMsg::Editor(EditorMsg::CancelComposing)),
-            // Ctrl+P: submit note (hardcoded for safety)
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                return self.update(AppMsg::Editor(EditorMsg::CancelComposing));
+            }
             (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                self.update(AppMsg::Editor(EditorMsg::SubmitNote))
+                return self.update(AppMsg::Editor(EditorMsg::SubmitNote));
+            }
+            _ => {}
+        }
+
+        // Of the configured bindings, only the two that are about the composer apply, and
+        // never on a key that types a character: in a draft, `q` is a letter.
+        let action = if types_a_character(key) {
+            None
+        } else {
+            self.config.keybindings.home.get(&key)
+        };
+        match action {
+            Some(KeyAction::SubmitTextNote) => self.update(AppMsg::Editor(EditorMsg::SubmitNote)),
+            Some(KeyAction::Unselect) => self.update(AppMsg::Editor(EditorMsg::CancelComposing)),
+            // `Esc` with a modifier closes too, unless it is bound to one of the above.
+            _ if key.code == KeyCode::Esc => {
+                self.update(AppMsg::Editor(EditorMsg::CancelComposing))
             }
             // All other keys are passed to textarea for input
             _ => self.update(AppMsg::Editor(EditorMsg::ProcessTextAreaInput(key))),
@@ -356,7 +383,9 @@ impl<'a> TearsApp<'a> {
             KeyAction::OpenAuthorTimeline => {
                 self.update(AppMsg::Timeline(TimelineMsg::OpenAuthorTimeline))
             }
-            KeyAction::OpenMentionTab => self.update(AppMsg::Timeline(TimelineMsg::OpenMentionTab)),
+            KeyAction::OpenMentionTimeline => {
+                self.update(AppMsg::Timeline(TimelineMsg::OpenMentionTimeline))
+            }
             KeyAction::CloseCurrentTab => {
                 self.update(AppMsg::Timeline(TimelineMsg::CloseCurrentTab))
             }
@@ -410,7 +439,7 @@ impl<'a> TearsApp<'a> {
                     None => Command::none(),
                 }
             }
-            TimelineMsg::OpenMentionTab => self.state.open_mention_tab(),
+            TimelineMsg::OpenMentionTimeline => self.state.open_mention_timeline(),
             TimelineMsg::CloseCurrentTab => self.state.close_current_tab(),
         }
     }
@@ -1068,6 +1097,65 @@ mod tests {
         store.finish();
     }
 
+    /// The composer after `keys`, with `action` bound to `key`: whether it is open, and
+    /// what the draft says.
+    fn composer_after(key: KeyEvent, action: KeyAction, keys: &[KeyEvent]) -> (bool, String) {
+        let mut app = create_test_app();
+        app.config.keybindings.home.insert(key, action);
+        let _ = app.update(AppMsg::Editor(EditorMsg::StartComposing));
+        for key in keys {
+            let _ = app.update(AppMsg::System(SystemMsg::KeyInput(*key)));
+        }
+
+        (app.state.editor.is_active(), app.state.editor.get_content())
+    }
+
+    /// Only closing is looked at here, since there is no worker to take a note.
+    /// `tests/terminal.rs` has the submission.
+    #[test]
+    fn a_bound_key_closes_the_composer_only_if_it_types_no_character() {
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+
+        for (code, modifiers, expected) in [
+            (KeyCode::Char('g'), KeyModifiers::CONTROL, (false, "a")),
+            (KeyCode::Char('g'), KeyModifiers::ALT, (false, "a")),
+            (KeyCode::F(5), KeyModifiers::NONE, (false, "a")),
+            (KeyCode::Enter, KeyModifiers::NONE, (false, "a")),
+            (KeyCode::Char('x'), KeyModifiers::NONE, (true, "ax")),
+            (KeyCode::Char('X'), KeyModifiers::SHIFT, (true, "aX")),
+            (KeyCode::Char(' '), KeyModifiers::NONE, (true, "a ")),
+        ] {
+            let key = KeyEvent::new(code, modifiers);
+
+            let (open, draft) = composer_after(key, KeyAction::Unselect, &[a, key]);
+
+            assert_eq!((open, draft.as_str()), expected, "{key:?}");
+        }
+    }
+
+    /// The other actions stay out of the composer on any key. This one would quit.
+    #[test]
+    fn a_key_bound_to_another_action_is_left_to_the_text_area() {
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let backspace = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
+
+        assert_eq!(
+            composer_after(backspace, KeyAction::Quit, &[a, a, backspace]),
+            (true, "a".to_owned())
+        );
+    }
+
+    #[test]
+    fn escape_closes_the_composer_whatever_it_is_bound_to() {
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        assert_eq!(
+            composer_after(esc, KeyAction::SubmitTextNote, &[a, esc]),
+            (false, "a".to_owned())
+        );
+    }
+
     /// What the screen is made of, as far as an action can change it.
     #[derive(Debug, PartialEq)]
     struct Shown {
@@ -1088,7 +1176,7 @@ mod tests {
                 .finalize(author)?;
             let _ = app.state.process_nostr_event_for_tab(note, &FeedKind::Home);
         }
-        let _ = app.state.open_mention_tab();
+        let _ = app.state.open_mention_timeline();
         let _ = app
             .state
             .open_author_timeline(Keys::generate().public_key());
@@ -1159,7 +1247,7 @@ mod tests {
 
         for (action, tab, tabs) in [
             (KeyAction::NextTab, FeedKind::Mention, 3),
-            (KeyAction::OpenMentionTab, FeedKind::Mention, 3),
+            (KeyAction::OpenMentionTimeline, FeedKind::Mention, 3),
             (
                 KeyAction::OpenAuthorTimeline,
                 FeedKind::Author(author.public_key()),

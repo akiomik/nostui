@@ -108,7 +108,7 @@ Options:
 | `j` `down`            | Scroll down (load more at bottom)   |
 | `home` `g`            | Scroll to top                       |
 | `end` `Shift-g`       | Scroll to bottom                    |
-| `esc`                 | Unselect                            |
+| `esc`                 | Unselect, or close the input form   |
 | `n`                   | New text note                       |
 | `Ctrl-p`              | Submit text note                    |
 | `r`                   | Reply to the selected note          |
@@ -144,6 +144,11 @@ Each key is written between `<` and `>`. Modifiers are joined with `-` (e.g. `<C
 > [!NOTE]
 > Because your settings are merged on top of the defaults, default keybindings cannot be removed. You can only add new keys or rebind a key to a different action.
 
+While the input form is open, keys go to the text. Only `SubmitTextNote` and
+`Unselect` work there, on keys that do not type a character, and `Ctrl-p` and `esc`
+always submit and close it. Closing it keeps the draft: it is there the next time you
+open the form, for a note or a reply, until you submit it or quit nostui.
+
 The following actions are available:
 
 | Action             | Description                          |
@@ -152,14 +157,14 @@ The following actions are available:
 | `ScrollDown`       | Scroll down (load more at bottom)    |
 | `ScrollToTop`      | Scroll to top                        |
 | `ScrollToBottom`   | Scroll to bottom                     |
-| `Unselect`         | Unselect the selected note           |
+| `Unselect`         | Unselect the selected note, or close the input form |
 | `NewTextNote`      | Show the text note input form        |
 | `ReplyTextNote`    | Reply to the selected note           |
 | `SubmitTextNote`   | Submit the text note on input form   |
 | `React`            | Send a reaction to the selected note |
 | `Repost`           | Repost the selected note             |
 | `OpenAuthorTimeline` | Open the author's timeline as a tab |
-| `OpenMentionTab`   | Open the mention timeline as a tab   |
+| `OpenMentionTimeline` | Open the mention timeline as a tab   |
 | `CloseCurrentTab`  | Close the current tab                |
 | `PrevTab`          | Switch to the previous tab           |
 | `NextTab`          | Switch to the next tab               |

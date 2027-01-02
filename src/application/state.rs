@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crossterm::event::KeyEvent;
 use nostr_sdk::prelude::*;
@@ -68,6 +68,9 @@ pub struct AppState<'a> {
     /// Keyed rather than ordered: an outcome that never arrives leaves one stale entry
     /// instead of shifting every later answer onto the wrong submission.
     pending_publishes: HashMap<PublishId, PendingPublish>,
+    /// The reactions and reposts a relay has accepted, by the note they are for, as
+    /// [`PendingPublish`] names it. See [`Self::submit_engagement_for_selected`].
+    accepted_engagements: HashSet<(PublishKind, String)>,
     /// Source of [`PublishId`]s, monotonic for the life of the application.
     next_publish_id: u64,
     /// Whether the configured key can only read — an `npub` rather than a signing key.
@@ -90,7 +93,7 @@ const NOW_PLAYING_LABEL: &str = "Music";
 /// One value rather than a pair of labels: a publish that failed must not be described
 /// with the word for one that succeeded, and passing "Posted" and "Note" separately
 /// would let them drift apart at a call site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PublishKind {
     Note,
     /// A note with a reply target, which the bar has to name apart from a top-level one:
@@ -255,7 +258,7 @@ impl<'a> AppState<'a> {
     ///
     /// If the Mention tab already exists, it is selected. Otherwise a new tab is
     /// created, a subscription is requested, and a "loading" status message is shown.
-    pub fn open_mention_tab(&mut self) -> Command<AppMsg> {
+    pub fn open_mention_timeline(&mut self) -> Command<AppMsg> {
         let feed = FeedKind::Mention;
 
         // Tab already open: just switch to it.
@@ -357,6 +360,11 @@ impl<'a> AppState<'a> {
 
     /// Build an engagement event for the selected note with `build` and submit it.
     /// No-op when nothing is selected.
+    ///
+    /// A note gets one of each, from the moment it is sent: a held key arrives as the same
+    /// press over and over, and what is published cannot be recalled (#543). One that
+    /// failed leaves the note free for another try. This is only what this run has sent;
+    /// nostui does not look for what the account published before.
     fn submit_engagement_for_selected(
         &mut self,
         kind: PublishKind,
@@ -371,6 +379,21 @@ impl<'a> AppState<'a> {
 
         let note_id = note.bech32_id();
         let event_builder = build(note);
+
+        // Said again rather than left alone, because `handle_timeline_msg` has cleared it.
+        if self.accepted_engagements.contains(&(kind, note_id.clone())) {
+            self.set_status(kind.settled_label(), note_id);
+            return Command::none();
+        }
+        if self
+            .pending_publishes
+            .values()
+            .any(|pending| pending.kind == kind && pending.message == note_id)
+        {
+            self.set_status(PENDING_LABEL, note_id);
+            return Command::none();
+        }
+
         log::info!("{} event: {note_id}", kind.subject());
 
         let _ = self.publish(kind, note_id, event_builder);
@@ -407,9 +430,9 @@ impl<'a> AppState<'a> {
     /// No-op when the composer is closed, and refused when the draft is blank.
     pub fn submit_note(&mut self) -> Command<AppMsg> {
         // A composer that is not open has nothing to submit, and trying costs more than
-        // nothing: `ComposingCanceled` leaves the buffer alone — the next
-        // `ComposingStarted` is what clears it — so a second submission arriving after
-        // the first succeeded would read the same draft and publish the same note again.
+        // nothing: closing it with `Esc` keeps the draft, so this would publish a note
+        // somebody had put away. After a submission the draft is gone, and the refusal of
+        // a blank one below would write over the line that says the note is on its way.
         //
         // Guarded here rather than where the extra submission comes from, because that
         // is not one place: a key path can queue two before either is applied, and the
@@ -473,12 +496,10 @@ impl<'a> AppState<'a> {
         // that did; named from `kind` for the same reason the warn above it is.
         log::info!("Publishing {}: {content}", kind.subject());
 
-        // Only discard the draft once it is actually on its way. Closing the editor
-        // loses the text for good — the next `ComposingStarted` clears the buffer — and
-        // this change is what makes a pre-send failure knowable in time to keep it. A
-        // failure the relays report later still loses it: #514.
+        // Only discard the draft once it is actually on its way: a pre-send failure is
+        // known in time to keep it. A failure the relays report later still loses it: #514.
         if self.publish(kind, &content, event_builder) {
-            self.editor.update(EditorMessage::ComposingCanceled);
+            self.editor.update(EditorMessage::DraftSubmitted);
         }
 
         Command::none()
@@ -611,7 +632,7 @@ impl<'a> AppState<'a> {
 
         // Refused here rather than by the worker. Without a signing key every send fails,
         // so queueing it buys a round trip and a delayed error — and for a note it costs
-        // the draft, because `submit_note` would have closed the editor by the time the
+        // the draft, because `submit_note` would have discarded it by the time the
         // answer came back.
         if self.read_only {
             self.abandon_publish(id);
@@ -713,7 +734,13 @@ impl<'a> AppState<'a> {
         // #516; doing it here would be the arbitration policy growing a case at a time,
         // which is what that issue exists to stop.
         match result {
-            Ok(()) => self.set_status(pending.kind.settled_label(), pending.message),
+            Ok(()) => {
+                if matches!(pending.kind, PublishKind::Reaction | PublishKind::Repost) {
+                    self.accepted_engagements
+                        .insert((pending.kind, pending.message.clone()));
+                }
+                self.set_status(pending.kind.settled_label(), pending.message);
+            }
             Err(reason) => self.report_publish_failure(
                 pending.kind,
                 PublishFailure::Reported,
@@ -915,7 +942,7 @@ impl<'a> AppState<'a> {
         Command::none()
     }
 
-    /// Cancel the current composing/reply session.
+    /// Close the composer, keeping the draft for the next time it is opened.
     pub fn cancel_composing(&mut self) -> Command<AppMsg> {
         self.editor.update(EditorMessage::ComposingCanceled);
         Command::none()
@@ -971,6 +998,7 @@ mod tests {
     use crate::domain::{nostr::Profile, text::shorten_npub};
     use color_eyre::eyre::Result;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::iter;
     use std::time::Duration;
 
     fn create_track(title: &str) -> Track {
@@ -1242,7 +1270,7 @@ mod tests {
     }
 
     #[test]
-    fn open_mention_tab_switches_to_existing_tab() {
+    fn open_mention_timeline_switches_to_existing_tab() {
         let mut state = AppState::new(Keys::generate().public_key());
         let feed = FeedKind::Mention;
 
@@ -1255,7 +1283,7 @@ mod tests {
             .update(TimelineMessage::TabSelected { index: 0 });
         assert_eq!(state.timeline.active_tab_index(), 0);
 
-        let _ = state.open_mention_tab();
+        let _ = state.open_mention_timeline();
 
         // Switches to the existing tab instead of creating a duplicate.
         assert_eq!(state.timeline.tabs().len(), 2);
@@ -1263,11 +1291,11 @@ mod tests {
     }
 
     #[test]
-    fn open_mention_tab_creates_new_tab_and_shows_loading() {
+    fn open_mention_timeline_creates_new_tab_and_shows_loading() {
         let mut state = AppState::new(Keys::generate().public_key());
         let feed = FeedKind::Mention;
 
-        let _ = state.open_mention_tab();
+        let _ = state.open_mention_timeline();
 
         // A new mention tab is created, focused, and a loading status is shown.
         assert_eq!(state.timeline.tabs().len(), 2);
@@ -1512,8 +1540,8 @@ mod tests {
         assert_eq!(state.status_bar.message(), Some("[Sending]  hi "));
     }
 
-    /// #538: the buffer outlives the composer, so a submission that arrives after the
-    /// editor closed would publish the same note a second time.
+    /// #538: a submission that arrives after the one that closed the composer publishes
+    /// nothing, and leaves the line about the first one alone.
     #[test]
     fn submit_note_publishes_once_when_submitted_twice() {
         let (mut state, _rx) = connected_state();
@@ -1526,9 +1554,8 @@ mod tests {
         let _ = state.submit_note();
         let id = only_pending(&state);
 
-        // The composer is closed now, and the draft is still in the buffer.
         assert!(!state.editor.is_active());
-        assert_eq!(state.editor.get_content(), "h");
+        assert_eq!(state.editor.get_content(), "");
 
         let _ = state.submit_note();
 
@@ -1538,6 +1565,23 @@ mod tests {
             "the second submission published nothing"
         );
         assert_eq!(state.status_bar.message(), Some("[Sending] h"));
+    }
+
+    /// The draft is still in the buffer here, unlike after a submission.
+    #[test]
+    fn submit_note_does_not_publish_a_draft_that_was_put_away() {
+        let (mut state, _rx) = connected_state();
+
+        let _ = state.start_composing();
+        state.editor.update(EditorMessage::KeyEventReceived {
+            event: KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        });
+        let _ = state.cancel_composing();
+        assert_eq!(state.editor.get_content(), "h");
+
+        let _ = state.submit_note();
+
+        assert!(state.pending_publishes.is_empty(), "nothing was published");
     }
 
     #[test]
@@ -1808,8 +1852,6 @@ mod tests {
 
         let _ = state.submit_note();
 
-        // Closing the editor loses the text for good: the next `ComposingStarted` clears
-        // the buffer, so there is no way back to it.
         assert!(state.editor.is_active());
         assert_eq!(state.editor.get_content(), "h");
     }
@@ -2180,6 +2222,83 @@ mod tests {
             rx.try_recv(),
             Ok(NostrCommand::SendEventBuilder { .. })
         ));
+
+        Ok(())
+    }
+
+    /// How many publishes the worker has been handed since this was last asked.
+    fn sent(commands: &mut mpsc::UnboundedReceiver<NostrCommand>) -> usize {
+        iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| matches!(command, NostrCommand::SendEventBuilder { .. }))
+            .count()
+    }
+
+    /// #543: the same press over and over, before the relay answers and after. The bar
+    /// goes on saying how the first one stands.
+    #[test]
+    fn a_note_gets_one_reaction_and_one_repost_however_often_they_are_asked_for() -> Result<()> {
+        for (engage, settled) in [
+            (
+                AppState::react_to_selected as fn(&mut AppState<'static>) -> Command<AppMsg>,
+                "Reacted",
+            ),
+            (AppState::repost_selected, "Reposted"),
+        ] {
+            // The other one is on its way already, and does not stand in for this one.
+            let (mut state, mut rx, other, note_id) = state_with_a_pending_reaction();
+            if settled == "Reacted" {
+                let _ = state.resolve_publish(other, Err(String::from("refused")));
+            }
+            let _ = sent(&mut rx);
+
+            let _ = engage(&mut state);
+            let _ = engage(&mut state);
+
+            assert_eq!(sent(&mut rx), 1, "{settled}, unanswered");
+            let sending = format!("[Sending] {note_id}");
+            assert_eq!(state.status_bar.message(), Some(sending.as_str()));
+
+            let pending: Vec<PublishId> = state.pending_publishes.keys().copied().collect();
+            for id in pending {
+                let _ = state.resolve_publish(id, Ok(()));
+            }
+            let _ = state.clear_status_message();
+            let _ = engage(&mut state);
+
+            assert_eq!(sent(&mut rx), 0, "{settled}, accepted");
+            let accepted = format!("[{settled}] {note_id}");
+            assert_eq!(state.status_bar.message(), Some(accepted.as_str()));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_reaction_that_failed_can_be_sent_again() {
+        let (mut state, mut rx, id, _) = state_with_a_pending_reaction();
+        let _ = sent(&mut rx);
+
+        let _ = state.resolve_publish(id, Err(String::from("refused")));
+        let _ = state.react_to_selected();
+
+        assert_eq!(sent(&mut rx), 1);
+    }
+
+    /// A note arriving above the selected one while the key is held must not become the
+    /// one reacted to. Selecting it is what does that.
+    #[test]
+    fn a_held_reaction_stays_on_its_note_when_a_newer_one_arrives() -> Result<()> {
+        let (mut state, mut rx, _, _) = state_with_a_pending_reaction();
+        let _ = sent(&mut rx);
+
+        let newer = create_text_note(&Keys::generate(), "newer", Timestamp::from(2000))?;
+        let _ = state.process_nostr_event_for_tab(newer, &FeedKind::Home);
+        let _ = state.react_to_selected();
+        assert_eq!(sent(&mut rx), 0, "still the first note");
+
+        let _ = state.select_first_note();
+        let _ = state.react_to_selected();
+        assert_eq!(sent(&mut rx), 1, "the newer note");
 
         Ok(())
     }

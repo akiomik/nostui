@@ -390,6 +390,15 @@ impl World {
         format!(r#"{{"key": "{key}", "relays": ["{}"]}}"#, self.url)
     }
 
+    /// [`Self::config`], with these keybindings added: the inside of the `Home` table.
+    pub fn config_with_keybindings(&self, bindings: &str) -> String {
+        let Ok(nsec) = self.me.secret_key().to_bech32();
+        format!(
+            r#"{{"key": "{nsec}", "relays": ["{}"], "keybindings": {{"Home": {{{bindings}}}}}}}"#,
+            self.url
+        )
+    }
+
     /// The configuration of somebody who copied the one v0.1.1 shipped, added what it
     /// left out, and gave `f` an action nostui no longer has.
     pub fn v0_1_1_config(&self) -> String {

@@ -14,6 +14,12 @@ such a decision, or changes one, updates this file.
   deprecation names the release that removes it.
 - **Bug fixes come out early,** and not mixed with breaking changes.
 
+## Publishing
+
+- **A note gets one reaction and one repost from nostui,** and another only if the
+  first failed: what is published cannot be recalled. What decides is what has been
+  sent, not a guess from timing at whether a key is held.
+
 ## Not supported
 
 - Using the crate as a library. Its `pub` items serve the binary and its tests,

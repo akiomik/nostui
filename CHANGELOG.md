@@ -38,6 +38,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   the commit that v0.1.1 appended
 - **Breaking:** `Ctrl-c` and `Ctrl-d` no longer quit while you are writing a
   note. Close it with `Esc` first
+- **Breaking:** a key that types a character, such as `<x>`, no longer submits a
+  note when it is bound to `SubmitTextNote`. It types that character
 - **Breaking:** a keybinding that cannot work stops nostui from starting, with an
   error that names it. That includes a sequence of keys such as `<z><x>`, which
   v0.1.1 ran when the keys arrived close enough together
@@ -73,6 +75,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 - The status bar says a note, reply, reaction or repost was sent only once a
   relay has accepted it, and gives the reason when none did. It used to say so at
   once, whatever happened next
+- Holding `f` or `t` sends one reaction or repost, rather than one each time the key
+  repeats. Until nostui is restarted, a note gets no second one unless the first failed
 - A note holding nothing but spaces or blank lines is no longer published
 - The selection stays on the same note when an older one arrives
 - nostui no longer keeps a CPU core busy while it has nothing to do
