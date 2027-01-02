@@ -109,6 +109,6 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   v0.1.1 binaries accept one, so whoever holds such a key can pass for any relay
 
 [unreleased]: https://github.com/akiomik/nostui/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/akiomik/nostui/compare/v0.2.0...v0.2.1
+[0.2.1]: https://github.com/akiomik/nostui/releases/tag/v0.2.1
 [0.2.0]: https://github.com/akiomik/nostui/releases/tag/v0.2.0
 [releases]: https://github.com/akiomik/nostui/releases
