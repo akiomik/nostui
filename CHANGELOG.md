@@ -65,7 +65,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 
 - nostui refuses a relay whose certificate was issued through one of the eight
   eMudhra intermediate authorities whose [private keys were compromised][emudhra].
-  v0.1.1 accepts one, so whoever holds such a key can pass for any relay
+  The v0.1.1 binaries accept one, so whoever holds such a key can pass for any
+  relay
 
 [unreleased]: https://github.com/akiomik/nostui/compare/v0.1.1...HEAD
 [emudhra]: https://emudhra.we-have-a-problem.com/
