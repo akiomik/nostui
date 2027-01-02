@@ -21,7 +21,6 @@ clap = { version = "4", features = ["derive", "cargo", "wrap_help", "unicode", "
 color-eyre = "0.6"
 config = "0.15"
 crossterm = { version = "0.29", features = ["serde", "event-stream"] }
-derive_deref = "1"
 directories = "6"
 futures = "0.3"
 human-panic = "2"
