@@ -31,7 +31,9 @@ use support::session_bus::SessionBus;
 use support::{Nostui, World};
 
 const CTRL_C: &str = "\x03";
+const CTRL_G: &str = "\x07";
 const CTRL_P: &str = "\x10";
+const CTRL_S: &str = "\x13";
 const CTRL_W: &str = "\x17";
 const CTRL_Z: &str = "\x1a";
 const ESC: &str = "\x1b";
@@ -111,7 +113,7 @@ async fn keys_that_arrive_all_at_once_make_the_draft_they_spell() -> Result<()> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_draft_reaches_no_relay() -> Result<()> {
+async fn a_cancelled_draft_reaches_no_relay_and_is_there_to_go_on_with() -> Result<()> {
     let world = World::new().await?;
     world.note(&world.me, "an earlier note", 20).await?;
     let mut nostui = Nostui::start(&world.config())?;
@@ -123,14 +125,73 @@ async fn a_cancelled_draft_reaches_no_relay() -> Result<()> {
         !screen.contains("never mind")
     });
 
-    // A second note, so the relay is asked after something that came later than the
+    // Posted in the end, so the relay is asked after something that came later than the
     // cancelled one would have: both go down one queue.
-    nostui.draft("n", "this one")?;
+    nostui.press("n")?;
+    nostui.wait_for_text("never mind");
+    nostui.press(", this one")?;
+    nostui.wait_for_text("never mind, this one");
     nostui.press(CTRL_P)?;
-    nostui.wait_for_text("[Posted] this one");
+    nostui.wait_for_text("[Posted] never mind, this one");
     let notes = world.events_by_me(Kind::TextNote).await?;
     let contents: Vec<&str> = notes.iter().map(|note| note.content.as_str()).collect();
-    assert_eq!(contents, ["this one", "an earlier note"]);
+    assert_eq!(contents, ["never mind, this one", "an earlier note"]);
+
+    // And once it is posted, it is not.
+    nostui.draft("n", "another")?;
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[Posted] another");
+
+    Ok(())
+}
+
+/// `x` is bound to submitting as well, and is a letter here all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_configured_keys_close_and_submit_a_draft() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config_with_keybindings(
+        r#""<Ctrl-g>": "Unselect", "<Ctrl-s>": "SubmitTextNote", "<x>": "SubmitTextNote""#,
+    ))?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.draft("n", "six words")?;
+    nostui.press(CTRL_G)?;
+    nostui.wait_for("the composer to close", |screen| {
+        !screen.contains("six words")
+    });
+    nostui.press("n")?;
+    nostui.wait_for_text("six words");
+    nostui.press(CTRL_S)?;
+
+    nostui.wait_for_text("[Posted] six words");
+
+    Ok(())
+}
+
+/// A held key reaches nostui as this: the same byte, over and over.
+///
+/// Counted in the log and not on the relay: reactions made within one second are the same
+/// event down to its ID, so the relay would show one however many were sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn holding_a_key_publishes_one_reaction_and_one_repost() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.select_newest()?;
+    nostui.press("fffff")?;
+    nostui.press("ttttt")?;
+    // Everything goes down one queue, so by the time this is posted the rest is there.
+    nostui.draft("n", "done")?;
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[Posted] done");
+
+    let log = nostui.log();
+    for sent in ["Reaction event: ", "Repost event: "] {
+        assert_eq!(log.matches(sent).count(), 1, "{sent:?} in: {log}");
+    }
 
     Ok(())
 }

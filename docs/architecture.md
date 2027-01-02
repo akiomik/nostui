@@ -233,6 +233,9 @@ composition driver and the only place that bridges the framework:
 - `instances` reports nothing, since no reducer is composed here.
 - `view` renders the components against `&AppState`.
 - input handling maps key events to a configured `Action` and then to an `AppMsg`.
+  A terminal reports a held key as the same press over and over, so
+  `runtime::held_key` tells the two apart by time, and `Action::repeats` says which
+  actions a held key goes on doing.
 
 ## Contracts
 

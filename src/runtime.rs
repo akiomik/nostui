@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use nostr_sdk::prelude::*;
@@ -19,6 +20,10 @@ use crate::infrastructure::subscription::media::MediaEvents;
 use crate::infrastructure::subscription::nostr::NostrEvents;
 use crate::model::nostr_gateway::Message as NostrSubscriptionMessage;
 use crate::presentation::components::Components;
+
+mod held_key;
+
+use held_key::HeldKey;
 
 /// Initialization flags for the Tears application
 #[derive(Debug)]
@@ -47,6 +52,8 @@ pub struct TearsApp<'a> {
     keys: Option<Keys>,
     /// Configuration (including keybindings)
     config: Config,
+    /// The key that is down, for the actions holding one must not repeat.
+    held_key: HeldKey,
 }
 
 impl<'a> Application for TearsApp<'a> {
@@ -77,6 +84,7 @@ impl<'a> Application for TearsApp<'a> {
             pubkey: flags.pubkey,
             config,
             keys: flags.keys,
+            held_key: HeldKey::default(),
         };
 
         // Return initial commands if needed
@@ -207,6 +215,17 @@ fn terminal_event_to_msg(event: Event) -> AppMsg {
     }
 }
 
+/// Whether `key` puts a character of its own in the draft, as a letter or a space does.
+///
+/// `Enter` and `Tab` do not count, although the text area has a use for both: submitting
+/// with `Enter` is a choice somebody makes on purpose, and cuts no word in half.
+fn types_a_character(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
 impl<'a> TearsApp<'a> {
     /// Handle system messages
     fn handle_system_msg(&mut self, msg: SystemMsg) -> Command<AppMsg> {
@@ -272,6 +291,10 @@ impl<'a> TearsApp<'a> {
             return Command::none().without_redraw();
         }
 
+        // Before the kind is normalised away: a terminal that does report a repeat as one
+        // has settled the question.
+        let held = self.held_key.press(key, Instant::now()) || key.kind == KeyEventKind::Repeat;
+
         // Reduce the key to what `KeyEvent::new` would have built, which is what the
         // keybinding map was parsed from. It compares `kind` and `state` as well as the
         // code and modifiers, and the two paths below compare various subsets, so a key
@@ -288,14 +311,19 @@ impl<'a> TearsApp<'a> {
         if self.state.editor.is_active() {
             self.handle_composing_mode_key(key)
         } else {
-            self.handle_normal_mode_key(key)
+            self.handle_normal_mode_key(key, held)
         }
     }
 
     /// Handle key input in Normal mode
-    fn handle_normal_mode_key(&mut self, key: KeyEvent) -> Command<AppMsg> {
+    ///
+    /// `held` is whether the key was down already, which some actions ignore (#543).
+    fn handle_normal_mode_key(&mut self, key: KeyEvent, held: bool) -> Command<AppMsg> {
         // First, try to resolve from configured keybindings
         if let Some(action) = self.config.keybindings.home.get(&key) {
+            if held && !action.repeats() {
+                return Command::none().without_redraw();
+            }
             return self.handle_action(action.clone());
         }
 
@@ -312,15 +340,31 @@ impl<'a> TearsApp<'a> {
 
     /// Handle key input in Composing mode
     fn handle_composing_mode_key(&mut self, key: KeyEvent) -> Command<AppMsg> {
-        // In composing mode, ignore all keybindings to allow normal text input
-        // This matches the old architecture behavior where 'q' is just a character,
-        // not a quit command. Only hardcoded special keys are processed.
+        // These two work whatever the configuration says, so that no configuration can
+        // leave somebody with a draft they can neither send nor close.
         match (key.code, key.modifiers) {
-            // Escape: cancel composing
-            (KeyCode::Esc, _) => self.update(AppMsg::Editor(EditorMsg::CancelComposing)),
-            // Ctrl+P: submit note (hardcoded for safety)
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                return self.update(AppMsg::Editor(EditorMsg::CancelComposing));
+            }
             (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                self.update(AppMsg::Editor(EditorMsg::SubmitNote))
+                return self.update(AppMsg::Editor(EditorMsg::SubmitNote));
+            }
+            _ => {}
+        }
+
+        // Of the configured bindings, only the two that are about the composer apply, and
+        // never on a key that types a character: in a draft, `q` is a letter.
+        let action = if types_a_character(key) {
+            None
+        } else {
+            self.config.keybindings.home.get(&key)
+        };
+        match action {
+            Some(KeyAction::SubmitTextNote) => self.update(AppMsg::Editor(EditorMsg::SubmitNote)),
+            Some(KeyAction::Unselect) => self.update(AppMsg::Editor(EditorMsg::CancelComposing)),
+            // `Esc` with a modifier closes too, unless it is bound to one of the above.
+            _ if key.code == KeyCode::Esc => {
+                self.update(AppMsg::Editor(EditorMsg::CancelComposing))
             }
             // All other keys are passed to textarea for input
             _ => self.update(AppMsg::Editor(EditorMsg::ProcessTextAreaInput(key))),
@@ -356,7 +400,9 @@ impl<'a> TearsApp<'a> {
             KeyAction::OpenAuthorTimeline => {
                 self.update(AppMsg::Timeline(TimelineMsg::OpenAuthorTimeline))
             }
-            KeyAction::OpenMentionTab => self.update(AppMsg::Timeline(TimelineMsg::OpenMentionTab)),
+            KeyAction::OpenMentionTimeline => {
+                self.update(AppMsg::Timeline(TimelineMsg::OpenMentionTimeline))
+            }
             KeyAction::CloseCurrentTab => {
                 self.update(AppMsg::Timeline(TimelineMsg::CloseCurrentTab))
             }
@@ -410,7 +456,7 @@ impl<'a> TearsApp<'a> {
                     None => Command::none(),
                 }
             }
-            TimelineMsg::OpenMentionTab => self.state.open_mention_tab(),
+            TimelineMsg::OpenMentionTimeline => self.state.open_mention_timeline(),
             TimelineMsg::CloseCurrentTab => self.state.close_current_tab(),
         }
     }
@@ -563,11 +609,13 @@ mod tests {
     use nostr_sdk::prelude::Event as NostrEvent;
     use nowhear::Track;
     use tears::testing::TestStore;
+    use tokio::sync::mpsc;
 
     use super::*;
     use crate::application::config::Config;
     use crate::domain::nostr::FeedKind;
     use crate::model::editor::Message as EditorMessage;
+    use crate::model::nostr_gateway::NostrCommand;
     use crate::model::status_bar::Message as StatusBarMessage;
     use crate::model::timeline::Message as TimelineMessage;
 
@@ -1030,8 +1078,21 @@ mod tests {
     fn a_decorated_key_reaches_its_binding() {
         let mut store = store_with_binding(
             KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            KeyAction::NewTextNote,
+            KeyAction::ScrollToTop,
         );
+        store.send(AppMsg::Nostr(NostrMsg::SubscriptionMessage(
+            NostrSubscriptionMessage::SubscriptionCreated {
+                feed: FeedKind::Home,
+                subscription_id: SubscriptionId::new("home"),
+            },
+        )));
+        store.send(notification(ClientNotification::Message {
+            relay_url: create_test_relay_url(),
+            message: Box::new(RelayMessage::Event {
+                subscription_id: Cow::Owned(SubscriptionId::new("home")),
+                event: Cow::Owned(create_test_note()),
+            }),
+        }));
 
         // A held key on a keyboard with the numpad lit: both decorated fields at once.
         store.send(AppMsg::System(SystemMsg::KeyInput(
@@ -1043,7 +1104,7 @@ mod tests {
             ),
         )));
 
-        assert!(store.state().state.editor.is_active());
+        assert_eq!(store.state().state.timeline.selected_index(), Some(0));
         store.finish();
     }
 
@@ -1068,6 +1129,65 @@ mod tests {
         store.finish();
     }
 
+    /// The composer after `keys`, with `action` bound to `key`: whether it is open, and
+    /// what the draft says.
+    fn composer_after(key: KeyEvent, action: KeyAction, keys: &[KeyEvent]) -> (bool, String) {
+        let mut app = create_test_app();
+        app.config.keybindings.home.insert(key, action);
+        let _ = app.update(AppMsg::Editor(EditorMsg::StartComposing));
+        for key in keys {
+            let _ = app.update(AppMsg::System(SystemMsg::KeyInput(*key)));
+        }
+
+        (app.state.editor.is_active(), app.state.editor.get_content())
+    }
+
+    /// Only closing is looked at here, since there is no worker to take a note.
+    /// `tests/terminal.rs` has the submission.
+    #[test]
+    fn a_bound_key_closes_the_composer_only_if_it_types_no_character() {
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+
+        for (code, modifiers, expected) in [
+            (KeyCode::Char('g'), KeyModifiers::CONTROL, (false, "a")),
+            (KeyCode::Char('g'), KeyModifiers::ALT, (false, "a")),
+            (KeyCode::F(5), KeyModifiers::NONE, (false, "a")),
+            (KeyCode::Enter, KeyModifiers::NONE, (false, "a")),
+            (KeyCode::Char('x'), KeyModifiers::NONE, (true, "ax")),
+            (KeyCode::Char('X'), KeyModifiers::SHIFT, (true, "aX")),
+            (KeyCode::Char(' '), KeyModifiers::NONE, (true, "a ")),
+        ] {
+            let key = KeyEvent::new(code, modifiers);
+
+            let (open, draft) = composer_after(key, KeyAction::Unselect, &[a, key]);
+
+            assert_eq!((open, draft.as_str()), expected, "{key:?}");
+        }
+    }
+
+    /// The other actions stay out of the composer on any key. This one would quit.
+    #[test]
+    fn a_key_bound_to_another_action_is_left_to_the_text_area() {
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let backspace = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
+
+        assert_eq!(
+            composer_after(backspace, KeyAction::Quit, &[a, a, backspace]),
+            (true, "a".to_owned())
+        );
+    }
+
+    #[test]
+    fn escape_closes_the_composer_whatever_it_is_bound_to() {
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        assert_eq!(
+            composer_after(esc, KeyAction::SubmitTextNote, &[a, esc]),
+            (false, "a".to_owned())
+        );
+    }
+
     /// What the screen is made of, as far as an action can change it.
     #[derive(Debug, PartialEq)]
     struct Shown {
@@ -1088,7 +1208,7 @@ mod tests {
                 .finalize(author)?;
             let _ = app.state.process_nostr_event_for_tab(note, &FeedKind::Home);
         }
-        let _ = app.state.open_mention_tab();
+        let _ = app.state.open_mention_timeline();
         let _ = app
             .state
             .open_author_timeline(Keys::generate().public_key());
@@ -1159,7 +1279,7 @@ mod tests {
 
         for (action, tab, tabs) in [
             (KeyAction::NextTab, FeedKind::Mention, 3),
-            (KeyAction::OpenMentionTab, FeedKind::Mention, 3),
+            (KeyAction::OpenMentionTimeline, FeedKind::Mention, 3),
             (
                 KeyAction::OpenAuthorTimeline,
                 FeedKind::Author(author.public_key()),
@@ -1185,6 +1305,75 @@ mod tests {
         }
 
         Ok(())
+    }
+
+    /// Three presses in a row, which is what holding the key for a moment sends.
+    #[test]
+    fn a_held_key_goes_on_scrolling_and_closes_one_tab() -> Result<()> {
+        let author = Keys::generate();
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        let hold = |action, tab| -> Result<(Option<usize>, usize)> {
+            let mut app = app_in_the_middle_of_everything(&author)?;
+            let _ = app.state.select_tab(tab);
+            app.config.keybindings.home.insert(key, action);
+            for _ in 0..3 {
+                let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
+            }
+            Ok((
+                app.state.timeline.selected_index(),
+                app.state.timeline.tabs().len(),
+            ))
+        };
+
+        // From the middle of five notes, so one step would leave it at 1.
+        assert_eq!(hold(KeyAction::ScrollUp, 0)?, (Some(0), 3));
+        assert_eq!(hold(KeyAction::CloseCurrentTab, 2)?, (None, 2));
+
+        Ok(())
+    }
+
+    /// Counted as what the worker is handed, since that is what cannot be taken back.
+    #[test]
+    fn a_held_key_publishes_once() -> Result<()> {
+        let author = Keys::generate();
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+
+        for action in [KeyAction::React, KeyAction::Repost] {
+            let mut app = app_in_the_middle_of_everything(&author)?;
+            let (sender, mut commands) = mpsc::unbounded_channel();
+            let _ = app.state.on_connection_ready(sender);
+            app.config.keybindings.home.insert(key, action.clone());
+
+            for _ in 0..3 {
+                let _ = app.update(AppMsg::System(SystemMsg::KeyInput(key)));
+            }
+
+            let mut published = 0;
+            while let Ok(command) = commands.try_recv() {
+                if matches!(command, NostrCommand::SendEventBuilder { .. }) {
+                    published += 1;
+                }
+            }
+            assert_eq!(published, 1, "{action:?}");
+        }
+
+        Ok(())
+    }
+
+    /// A terminal that says "repeat" is believed, without the press it repeats.
+    #[test]
+    fn a_reported_repeat_does_not_open_the_composer() {
+        let n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
+        let mut store = store_with_binding(n, KeyAction::NewTextNote);
+
+        store.send(AppMsg::System(SystemMsg::KeyInput(KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..n
+        })));
+
+        assert!(!store.state().state.editor.is_active());
+        assert!(!store.redraw_requested());
+        store.finish();
     }
 
     /// The source itself needs a media player, so what is checked is that it is asked

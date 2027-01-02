@@ -12,7 +12,10 @@ pub enum Message {
         to: Box<Event>,
         profile: Box<Option<Profile>>,
     },
+    /// The composer was closed. The draft stays for the next time it is opened.
     ComposingCanceled,
+    /// The draft was handed over to be published, so the composer is done with it.
+    DraftSubmitted,
     KeyEventReceived {
         event: KeyEvent,
     },
@@ -69,12 +72,13 @@ impl<'a> Editor<'a> {
 
     pub fn update(&mut self, message: Message) {
         match message {
+            // Neither of these two touches the draft: what was typed before the composer
+            // was closed is there again, and goes to whatever it was opened for this time.
             Message::ComposingStarted => {
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .title("New note: Press ESC to close");
                 self.textarea.set_block(block);
-                self.clear_content();
                 self.is_active = true;
                 self.reply_to = None;
             }
@@ -88,12 +92,16 @@ impl<'a> Editor<'a> {
                     "Replying to {reply_target_name}: Press ESC to close"
                 ));
                 self.textarea.set_block(block);
-                self.clear_content();
                 self.is_active = true;
                 self.reply_to = Some(*to);
             }
             Message::ComposingCanceled => {
                 self.is_active = false;
+            }
+            Message::DraftSubmitted => {
+                self.clear_content();
+                self.is_active = false;
+                self.reply_to = None;
             }
             Message::KeyEventReceived { event } => {
                 if self.is_active {
@@ -267,39 +275,54 @@ mod tests {
         assert_eq!(editor.get_content(), "");
     }
 
+    /// In every order of a note and a reply, since either can find the other's draft. What
+    /// it is a draft of is settled by how the composer was opened last.
     #[test]
-    fn composing_started_clears_previous_content() {
-        let mut editor = Editor::new();
-        editor.update(Message::ComposingStarted);
+    fn a_cancelled_draft_is_there_when_the_composer_opens_again() {
+        let event = create_test_event();
+        let note = || Message::ComposingStarted;
+        let reply = || Message::ReplyStarted {
+            to: Box::new(event.clone()),
+            profile: Box::new(None),
+        };
 
-        // Add some content
-        editor.update(Message::KeyEventReceived {
-            event: create_key_event(KeyCode::Char('x')),
-        });
-        assert_eq!(editor.get_content(), "x");
+        for (first, second, target) in [
+            (note(), note(), None),
+            (note(), reply(), Some(&event)),
+            (reply(), note(), None),
+            (reply(), reply(), Some(&event)),
+        ] {
+            let mut editor = Editor::new();
+            editor.update(first);
+            editor.update(Message::KeyEventReceived {
+                event: create_key_event(KeyCode::Char('x')),
+            });
+            editor.update(Message::ComposingCanceled);
 
-        // Start composing again
-        editor.update(Message::ComposingStarted);
-        assert_eq!(editor.get_content(), "");
+            editor.update(second);
+
+            assert!(editor.is_active());
+            assert_eq!(editor.get_content(), "x");
+            assert_eq!(editor.reply_target(), target);
+        }
     }
 
     #[test]
-    fn reply_started_clears_previous_content() {
+    fn a_submitted_draft_is_gone_when_the_composer_opens_again() {
         let mut editor = Editor::new();
-        editor.update(Message::ComposingStarted);
-
-        // Add some content
+        editor.update(Message::ReplyStarted {
+            to: Box::new(create_test_event()),
+            profile: Box::new(None),
+        });
         editor.update(Message::KeyEventReceived {
             event: create_key_event(KeyCode::Char('x')),
         });
-        assert_eq!(editor.get_content(), "x");
 
-        // Start a reply
-        let event = create_test_event();
-        editor.update(Message::ReplyStarted {
-            to: Box::new(event),
-            profile: Box::new(None),
-        });
+        editor.update(Message::DraftSubmitted);
+
+        assert!(!editor.is_active());
+        assert_eq!(editor.reply_target(), None);
+        editor.update(Message::ComposingStarted);
         assert_eq!(editor.get_content(), "");
     }
 

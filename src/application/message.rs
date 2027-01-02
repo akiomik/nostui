@@ -87,7 +87,7 @@ pub enum TimelineMsg {
     /// Open author timeline for the selected note's author
     OpenAuthorTimeline,
     /// Open mention timeline
-    OpenMentionTab,
+    OpenMentionTimeline,
     /// Close the current tab
     CloseCurrentTab,
 }

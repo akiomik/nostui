@@ -54,7 +54,7 @@ pub enum Action {
 
     // Tab management
     OpenAuthorTimeline,
-    OpenMentionTab,
+    OpenMentionTimeline,
     CloseCurrentTab,
     PrevTab,
     NextTab,
@@ -62,6 +62,35 @@ pub enum Action {
     // System
     Quit,
     SubmitTextNote,
+}
+
+impl Action {
+    /// Whether holding the key goes on doing this.
+    ///
+    /// What is published cannot be recalled, so it takes a press each. So does what would
+    /// run away from somebody who held the key a moment too long: closing tabs one after
+    /// another, or opening a tab and then acting on it. There is no wildcard, so that a
+    /// new action has to say which it is (#543).
+    pub fn repeats(&self) -> bool {
+        match self {
+            Self::ScrollUp
+            | Self::ScrollDown
+            | Self::ScrollToTop
+            | Self::ScrollToBottom
+            | Self::Unselect
+            | Self::PrevTab
+            | Self::NextTab
+            | Self::Quit => true,
+            Self::NewTextNote
+            | Self::ReplyTextNote
+            | Self::React
+            | Self::Repost
+            | Self::OpenAuthorTimeline
+            | Self::OpenMentionTimeline
+            | Self::CloseCurrentTab
+            | Self::SubmitTextNote => false,
+        }
+    }
 }
 
 impl UserKeyBindings {

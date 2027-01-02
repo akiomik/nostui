@@ -199,6 +199,29 @@ Press `Esc` to close the input first, then quit.
 
 ---
 
+#### Changed: A key that types a character does not submit a note
+
+**What changed:**
+- `SubmitTextNote` and `Unselect` still work in the note input on the keys you bound them to, except for a key that types a character, such as `<x>` or `<space>`. That key types its character. In v0.1.1 it submitted or closed the note, even in the middle of a word
+- `Ctrl-p` always submits and `Esc` always closes, whatever they are bound to
+
+**Migration steps:**
+
+Use `Ctrl-p`, or bind a key that types nothing:
+
+```diff
+{
+  "keybindings": {
+    "Home": {
+-     "<x>": "SubmitTextNote"
++     "<Ctrl-s>": "SubmitTextNote"
+    }
+  }
+}
+```
+
+---
+
 #### Changed: `--version` no longer includes the commit
 
 **What changed:**
