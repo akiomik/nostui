@@ -58,7 +58,7 @@ pkgin install nostui
 without it nostui uses its own list.
 
 `privatekey`, the name v0.1.1 used for `key`, is deprecated. It still works in 0.2.x and
-will be removed in a later release, so rename it to `key`.
+will be removed in 0.3.0, so rename it to `key`.
 
 `"nip-38": { "enabled": true }` is another key you can add. It broadcasts
 whatever you are playing as a NIP-38 status, to the relays above, where anyone

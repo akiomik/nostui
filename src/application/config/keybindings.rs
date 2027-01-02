@@ -16,6 +16,8 @@ const HOME: &str = "Home";
 /// Action names v0.1.1 accepted in a configuration and nostui no longer has. The
 /// configuration it shipped binds `<Ctrl-z>` to the first, so refusing them would stop
 /// everyone who started from a copy of that file.
+///
+/// To be removed in 0.3.0, which makes them unknown actions like any other.
 const RETIRED_ACTIONS: [&str; 6] = ["Suspend", "Tick", "Render", "Resume", "Refresh", "Help"];
 
 // Screen-specific keybindings
@@ -92,7 +94,8 @@ impl UserKeyBindings {
 
                 if RETIRED_ACTIONS.contains(&action.as_str()) {
                     warnings.push(format!(
-                        "`{name}`{file} is ignored: nostui no longer has the action `{action}`"
+                        "`{name}`{file} is ignored: nostui no longer has the action \
+                         `{action}`, and will refuse to start with it from 0.3.0"
                     ));
                     read.unbound.insert(key);
                 } else {

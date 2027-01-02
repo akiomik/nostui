@@ -61,7 +61,7 @@ struct Credentials {
     #[serde(default)]
     key: SecretString,
     /// Deprecated: accepted throughout 0.2.x so that a v0.1.1 configuration starts, and
-    /// to be removed in a later release.
+    /// to be removed in 0.3.0.
     #[serde(default)]
     privatekey: SecretString,
 }
@@ -100,14 +100,14 @@ impl Credentials {
             None
         } else if self.key.expose_secret().is_empty() {
             Some(
-                "`privatekey` is deprecated and will be removed in a future release: \
+                "`privatekey` is deprecated and will be removed in 0.3.0: \
                  rename it to `key`"
                     .to_owned(),
             )
         } else {
             Some(
                 "`privatekey` is ignored because `key` is set. It is deprecated and will \
-                 be removed in a future release: delete it"
+                 be removed in 0.3.0: delete it"
                     .to_owned(),
             )
         }
@@ -507,10 +507,8 @@ mod tests {
         assert_eq!(loaded.identity, Identity::Signer(keys));
         assert_eq!(
             loaded.warnings,
-            [
-                "`privatekey` is deprecated and will be removed in a future release: \
-              rename it to `key`"
-            ]
+            ["`privatekey` is deprecated and will be removed in 0.3.0: \
+              rename it to `key`"]
         );
 
         Ok(())

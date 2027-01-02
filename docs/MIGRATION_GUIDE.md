@@ -14,12 +14,13 @@ This document describes breaking changes and how to migrate your configuration.
 - `Ctrl-z` keybinding support has been removed from the default configuration
 - A configuration that still binds a key to `Suspend`, as the one v0.1.1 ships does for `<Ctrl-z>`, is read as before. The key does nothing, and a warning in the log names the binding
 - `Tick`, `Render`, `Resume`, `Refresh` and `Help` were accepted as action names too, and are treated in the same way
+- From 0.3.0, nostui will refuse to start with any of these names, as it does with any other unknown action
 
 **Migration steps:**
 
 1. **Remove the keybinding from your config file**
 
-   This is optional, and stops the warning. Remove any mappings to `Suspend` or to the other names above:
+   Do this before 0.3.0. It also stops the warning. Remove any mappings to `Suspend` or to the other names above:
 
    ```diff
    {
@@ -217,12 +218,12 @@ On an arm64 or i686 Linux with an older glibc, build nostui from source.
 **What changed:**
 - The `privatekey` config field has been replaced by `key`
 - `key` also enables readonly mode by accepting an `npub...` public key, which `privatekey` does not support
-- `privatekey` is deprecated. It keeps working throughout 0.2.x, with a warning in the log, and **will be removed in a later release**
+- `privatekey` is deprecated. It keeps working throughout 0.2.x, with a warning in the log, and **will be removed in 0.3.0**
 - When both are set, only `key` is used. A `key` that does not parse is an error, and does not fall back to `privatekey`
 
 **Migration steps:**
 
-Rename `privatekey` to `key` in your config file before it is removed:
+Rename `privatekey` to `key` in your config file before 0.3.0:
 
 ```diff
 {
