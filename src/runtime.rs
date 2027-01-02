@@ -18,6 +18,7 @@ use crate::application::state::AppState;
 use crate::infrastructure::subscription::media::MediaEvents;
 use crate::infrastructure::subscription::nostr::NostrEvents;
 use crate::model::nostr_gateway::Message as NostrSubscriptionMessage;
+use crate::model::now_playing::Message as NowPlayingMessage;
 use crate::presentation::components::Components;
 
 /// Initialization flags for the Tears application
@@ -493,20 +494,25 @@ impl<'a> TearsApp<'a> {
     /// and reports only once it has given up. That does reach the screen.
     fn handle_media_msg(&mut self, msg: Result<MediaEvent, MediaSourceError>) -> Command<AppMsg> {
         match msg {
-            Ok(MediaEvent::TrackChanged { track, .. }) => self.state.publish_music_status(track),
-            Ok(
-                MediaEvent::StateChanged {
-                    state: PlaybackState::Paused | PlaybackState::Stopped,
-                    ..
+            Ok(MediaEvent::TrackChanged { player_name, track }) => {
+                self.state.publish_music_status(player_name, track)
+            }
+            Ok(MediaEvent::StateChanged {
+                player_name: player,
+                state,
+            }) => self.state.update_now_playing(match state {
+                PlaybackState::Playing => NowPlayingMessage::Resumed { player },
+                PlaybackState::Paused | PlaybackState::Stopped => {
+                    NowPlayingMessage::Interrupted { player }
                 }
-                | MediaEvent::PlayerRemoved { .. },
-            ) => self.state.clear_now_playing(),
+            }),
+            Ok(MediaEvent::PlayerRemoved {
+                player_name: player,
+            }) => self
+                .state
+                .update_now_playing(NowPlayingMessage::Gone { player }),
             Ok(
-                MediaEvent::StateChanged {
-                    state: PlaybackState::Playing,
-                    ..
-                }
-                | MediaEvent::PositionChanged { .. }
+                MediaEvent::PositionChanged { .. }
                 | MediaEvent::VolumeChanged { .. }
                 | MediaEvent::PlayerAdded { .. },
             ) => Command::none().without_redraw(),
@@ -1503,6 +1509,17 @@ mod tests {
 
             assert!(store.redraw_requested(), "{over:?}");
             assert_eq!(store.state().state.status_bar.message(), None, "{over:?}");
+
+            // Paused or stopped, the player goes on with the track without naming it.
+            if matches!(over, MediaEvent::StateChanged { .. }) {
+                store.send(AppMsg::Media(Ok(state(PlaybackState::Playing))));
+                assert!(store.redraw_requested(), "{over:?}");
+                assert_eq!(
+                    store.state().state.status_bar.message().as_deref(),
+                    Some("[Playing] Song - Artist"),
+                    "{over:?}"
+                );
+            }
             store.finish();
         }
     }

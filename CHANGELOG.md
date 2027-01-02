@@ -21,7 +21,7 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   to go at the next key, or under the next message, and could be gone before it was read.
   When there have been several, it says how many
 - The track you are playing is shown as `[Playing]` rather than `[Music]`, and the line
-  goes when the track is paused or over
+  goes while the track is paused and when it is over
 
 ### Fixed
 

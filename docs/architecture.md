@@ -148,6 +148,7 @@ side-effect-free `update`. Key modules/types:
 - `model::status_bar` — the message line. A writer says what its line is about and how
   much it matters (`Standing`), and the bar decides whether it is shown: nobody looks
   at what is there first. A failure stays until it is dismissed.
+- `model::now_playing` — the track of each media player, and which of them to name.
 - `model::nostr` — connection state: tracks the per-feed subscriptions, how many
   relays are connected, and whether the worker is ready. It does **not** hold the command sender (the
   application does); its `update` reports an `Option<NostrOutcome>` instead of

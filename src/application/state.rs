@@ -14,6 +14,7 @@ use crate::{
         editor::{Draft, Editor, Message as EditorMessage},
         nostr::{Message as NostrMessage, Nostr, NostrOutcome},
         nostr_gateway::{CommandError, Connections, NostrCommand, PublishId},
+        now_playing::{Message as NowPlayingMessage, NowPlaying},
         status_bar::{Line, Message, Source, Standing, StatusBar},
         timeline::{
             tab::TimelineOutcome, text_note::TextNote, Message as TimelineMessage, Timeline,
@@ -58,6 +59,7 @@ pub struct AppState<'a> {
     pub config: ConfigState,
     pub status_bar: StatusBar,
     pub startup: Startup,
+    now_playing: NowPlaying,
     /// Feeds whose first event has not come, and that no one has said has none.
     loading: HashSet<FeedKind>,
     /// The subscription each feed asked for its older notes with, until it is answered.
@@ -540,19 +542,24 @@ impl<'a> AppState<'a> {
     /// is true whether or not a relay ever hears about it; tying it to the broadcast
     /// would take the indicator away from anyone in read-only mode, and from anyone
     /// whose track changes before the worker is ready.
-    pub fn publish_music_status(&mut self, track: Track) -> Command<AppMsg> {
+    pub fn publish_music_status(
+        &mut self,
+        player: impl Into<String>,
+        track: Track,
+    ) -> Command<AppMsg> {
+        let player = player.into();
+
         // Radio and live streams routinely report no duration, which a status needs. The
         // line goes, since it names a track that is over.
         let Some(status) = MusicStatus::new(track) else {
-            return self.clear_now_playing();
+            return self.update_now_playing(NowPlayingMessage::Gone { player });
         };
 
-        self.write_status(
-            Source::NowPlaying,
-            Standing::Notice,
-            NOW_PLAYING_LABEL,
-            status.content(),
-        );
+        self.now_playing.update(NowPlayingMessage::Started {
+            player,
+            track: status.content(),
+        });
+        self.show_now_playing(status.content());
 
         // Broadcasting needs a key to sign with. Without one every send fails in the
         // worker, and #521 keeps that off the bar — so it would be a guaranteed failure,
@@ -576,16 +583,31 @@ impl<'a> AppState<'a> {
         Command::none()
     }
 
-    /// Take the now-playing line away: nothing is playing, or not what it says.
-    pub fn clear_now_playing(&mut self) -> Command<AppMsg> {
-        let before = self.status_bar.clone();
-        self.status_bar
-            .update(Message::Withdrawn(Source::NowPlaying));
+    /// A player was paused, went on, or is gone. The line follows if it was about that.
+    pub fn update_now_playing(&mut self, message: NowPlayingMessage) -> Command<AppMsg> {
+        let before = self.now_playing.track().map(str::to_owned);
+        self.now_playing.update(message);
+        let now = self.now_playing.track().map(str::to_owned);
 
-        if self.status_bar == before {
+        if now == before {
             return Command::none().without_redraw();
         }
+        match now {
+            Some(track) => self.show_now_playing(track),
+            None => self
+                .status_bar
+                .update(Message::Withdrawn(Source::NowPlaying)),
+        }
         Command::none()
+    }
+
+    fn show_now_playing(&mut self, track: String) {
+        self.write_status(
+            Source::NowPlaying,
+            Standing::Notice,
+            NOW_PLAYING_LABEL,
+            track,
+        );
     }
 
     /// Say that the now-playing line will not change again until nostui is restarted.
@@ -1778,7 +1800,7 @@ mod tests {
     fn publish_music_status_sets_status() {
         let (mut state, _rx) = connected_state();
 
-        let _ = state.publish_music_status(create_track("Song"));
+        let _ = state.publish_music_status("Player", create_track("Song"));
 
         // Not tracked as a publish: a track change is not something the user did, so the
         // line reports what nostui attempted, as it always has (#521).
@@ -1827,7 +1849,7 @@ mod tests {
         let _ = state.on_connection_ready(tx);
         while rx.try_recv().is_ok() {}
 
-        let _ = state.publish_music_status(create_track("Song"));
+        let _ = state.publish_music_status("Player", create_track("Song"));
 
         // Nothing is sent: every send would fail in the worker, and #521 keeps that off
         // the bar, so it would be a guaranteed failure the user never sees.
@@ -1846,7 +1868,7 @@ mod tests {
         // Not connected, so the broadcast is declined before it reaches the worker.
         let mut state = AppState::new(Keys::generate().public_key());
 
-        let _ = state.publish_music_status(create_track("Song"));
+        let _ = state.publish_music_status("Player", create_track("Song"));
 
         // The line says what is playing, which is true either way. Tying it to the
         // broadcast would take the indicator away whenever a track changes before the
@@ -1863,7 +1885,7 @@ mod tests {
         let mut state = AppState::new(Keys::generate().public_key());
 
         // A track with an empty title cannot form a status, so nothing happens.
-        let _ = state.publish_music_status(create_track(""));
+        let _ = state.publish_music_status("Player", create_track(""));
 
         assert_eq!(state.status_bar.message(), None);
     }
@@ -1967,7 +1989,7 @@ mod tests {
         let _ = state.resolve_publish(id, Err(String::from("refused")));
         let failure = format!("[ERR: Reaction] refused ({note_id})");
 
-        let _ = state.publish_music_status(create_track("Song"));
+        let _ = state.publish_music_status("Player", create_track("Song"));
         let _ = state.open_mention_timeline();
         let _ = state.move_on_from_status();
 
@@ -2650,7 +2672,7 @@ mod tests {
     fn publish_music_status_dispatches_send_event() {
         let (mut state, mut rx) = connected_state();
 
-        let _ = state.publish_music_status(create_track("Song"));
+        let _ = state.publish_music_status("Player", create_track("Song"));
 
         assert!(matches!(
             rx.try_recv(),
