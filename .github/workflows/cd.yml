@@ -131,13 +131,45 @@ jobs:
           # Long enough to re-run the publish job after a failed upload.
           retention-days: 7
 
+  # Takes the text of the release page from CHANGELOG.md, and stops the release
+  # when the version has no section there. It is a job of its own because it needs
+  # the checkout, which `publish` does without, and must not share a machine with
+  # the build scripts that `verify` runs. A pull request shows the same text in the
+  # run's summary: that of the version in Cargo.toml, or what is unreleased while
+  # that has no section.
+  notes:
+    name: Release notes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the release notes
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            scripts/release-notes.sh "${GITHUB_REF_NAME#v}" "$GITHUB_REF_NAME" > release-notes.md
+          else
+            version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+            grep -qF "## [${version}]" CHANGELOG.md || version=Unreleased
+            scripts/release-notes.sh "$version" "$GITHUB_SHA" > release-notes.md
+          fi
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          # As long as the binaries, for a re-run of the publish job.
+          retention-days: 7
+
   # Uploads the packaged binaries in one go. This is the only job that can
   # write to the repository, so it runs no build and no third-party action:
   # only the runner's gh on the downloaded files.
   publish:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [verify, package]
+    needs: [verify, package, notes]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -147,6 +179,9 @@ jobs:
           pattern: nostui-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-notes
 
       # The package jobs name the files, so check that exactly the expected
       # set arrived for this tag before uploading any of it. Keep the names
@@ -187,7 +222,7 @@ jobs:
           draft="$(gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.tagName == env.GITHUB_REF_NAME) | .isDraft')"
           case "$draft" in
             '')
-              gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes dist/*
+              gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md dist/*
               ;;
             false)
               gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | sort | diff expected.txt -
