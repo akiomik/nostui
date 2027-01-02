@@ -37,6 +37,7 @@ pub(super) struct UserKeyBindings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Action {
     // Navigation
     ScrollUp,

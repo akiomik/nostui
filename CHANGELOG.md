@@ -22,6 +22,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 - `nip-38` in the configuration, which broadcasts the track you are playing as
   your music status. It is off unless you turn it on. When nostui cannot tell
   what is playing it tries again, and the status bar says so once it gives up
+- A JSON Schema of the configuration. Name it in `$schema`, and an editor can
+  complete your settings and point out names nostui does not know
 - A reply names the people it mentions, rather than showing only the ID of the
   note it answers
 - A note shows the client it was posted from, when it says

@@ -59,6 +59,7 @@ nostr-sdk = { version = "0.45", features = ["local-relay"] }
 predicates = "3"
 pretty_assertions = "1"
 rstest = "0.29"
+schemars = "1.2"
 # Repeated from `[dependencies]` for `test-util`, which is what lets a test pause the
 # clock instead of waiting out a retry delay.
 tokio = { version = "1", features = ["test-util"] }
