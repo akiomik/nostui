@@ -25,6 +25,29 @@ jobs:
         env:
           TZ: 'Asia/Tokyo'
 
+  # The other platforms a release is built for. A job of its own rather than a matrix
+  # over `test`: a matrix renames the check, and `Test Suite` is a required one.
+  test-platforms:
+    name: Test Suite (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - name: Run tests
+        run: cargo test --all-features --workspace
+        env:
+          TZ: 'Asia/Tokyo'
+
   coverage:
     name: Code Coverage
     runs-on: ubuntu-latest

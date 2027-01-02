@@ -34,14 +34,7 @@ pub fn truncate_text(s: &str, max_height: usize) -> String {
         if max_height == 1 {
             String::from("...")
         } else {
-            #[cfg(windows)]
-            {
-                format!("{}\r\n...", lines[..max_height - 1].join("\r\n"))
-            }
-            #[cfg(not(windows))]
-            {
-                format!("{}\n...", lines[..max_height - 1].join("\n"))
-            }
+            format!("{}\n...", lines[..max_height - 1].join("\n"))
         }
     } else {
         s.to_string()
