@@ -406,8 +406,7 @@ async fn what_0_3_0_refuses_stays_on_the_screen_while_nostui_is_used() -> Result
         [
             "before nostui 0.3.0",
             "rename `privatekey` to `key`",
-            "delete `keybindings.Home.<Ctrl-z>`",
-            "delete `keybindings.Home.<f>`",
+            "delete from `keybindings.Home`: <Ctrl-z> (Suspend), <f> (Refresh)",
         ]
         .iter()
         .all(|text| screen.contains(text))

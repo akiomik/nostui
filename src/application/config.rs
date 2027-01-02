@@ -263,7 +263,7 @@ impl Config {
         config.before_0_3_0 = credentials
             .change()
             .into_iter()
-            .chain(user.changes.iter().cloned())
+            .chain(user.change())
             .collect();
         config.keybindings = user.over(default_keybindings);
         if config.relays.is_empty() {
@@ -451,9 +451,7 @@ mod tests {
         );
         assert_eq!(
             loaded.config.before_0_3_0,
-            [format!(
-                "delete `keybindings.Home.<f>`, which is bound to `{action}`"
-            )]
+            [format!("delete from `keybindings.Home`: <f> ({action})")]
         );
 
         Ok(())
