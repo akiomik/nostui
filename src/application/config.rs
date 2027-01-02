@@ -31,20 +31,36 @@ const EXAMPLE_FILE: &str = "config.json";
 const EXAMPLE_SNIPPET: &str = r#"{"key": "nsec1..."}"#;
 
 #[derive(Clone, Debug, Deserialize, Default)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
 pub struct Nip38Config {
     #[serde(default)]
+    #[cfg_attr(
+        test,
+        schemars(description = "Whether to broadcast what you are playing.")
+    )]
     pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Config {
     /// Read separately, by [`keybindings::UserKeyBindings`]: its errors name the binding
     /// and the file, and what it ignores has to reach the log.
     #[serde(skip)]
     pub keybindings: keybindings::KeyBindings,
     #[serde(default)]
+    #[cfg_attr(
+        test,
+        schemars(description = "Relays to connect to. Without any, nostui uses its own list.")
+    )]
     pub relays: Vec<String>,
     #[serde(default, rename = "nip-38")]
+    #[cfg_attr(
+        test,
+        schemars(
+            description = "Broadcasts what you are playing as a NIP-38 status, which anyone can read."
+        )
+    )]
     pub nip38: Nip38Config,
 }
 
@@ -57,12 +73,31 @@ pub enum Identity {
 
 /// The two names a key may be configured under.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 struct Credentials {
     #[serde(default)]
+    #[cfg_attr(
+        test,
+        schemars(
+            with = "String",
+            description = "Your nsec, or an npub to start read-only."
+        )
+    )]
     key: SecretString,
     /// Deprecated: accepted throughout 0.2.x so that a v0.1.1 configuration starts, and
     /// to be removed in 0.3.0.
     #[serde(default)]
+    #[cfg_attr(
+        test,
+        schemars(
+            with = "String",
+            description = "Deprecated: rename it to `key`. It will be removed in 0.3.0.",
+            extend(
+                "deprecated" = true,
+                "deprecationMessage" = "Rename it to `key`. It will be removed in 0.3.0."
+            )
+        )
+    )]
     privatekey: SecretString,
 }
 
@@ -253,6 +288,9 @@ impl Config {
         ))
     }
 }
+
+#[cfg(test)]
+mod schema;
 
 #[cfg(test)]
 mod tests {

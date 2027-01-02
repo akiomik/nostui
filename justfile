@@ -10,6 +10,10 @@ lint:
 test:
   cargo test --all-features --workspace
 
+# Rewrites .config/config.schema.json from the types that read a configuration
+schema:
+  NOSTUI_UPDATE_SCHEMA=1 cargo test --lib config::schema
+
 test-cov:
   cargo llvm-cov --all-features --workspace
 

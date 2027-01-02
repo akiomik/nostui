@@ -69,6 +69,22 @@ together inside a single pair of braces rather than one block after another.
 Comments belong to `config.json5`, which is read as JSON5 — `config.json` is read
 as JSON, which has none.
 
+### Checking your configuration in an editor
+
+nostui has a [JSON Schema](.config/config.schema.json), with which an editor can
+complete the names in your configuration and point out the ones it does not know. To
+use it, add `$schema` with the version of nostui you have:
+
+```json
+{
+    "$schema": "https://raw.githubusercontent.com/akiomik/nostui/v0.2.0/.config/config.schema.json",
+    "key": "nsec1..."
+}
+```
+
+It is optional, and nostui itself does not read it. An editor may ask before it
+downloads the schema.
+
 ## Usage
 
 ### Commands
