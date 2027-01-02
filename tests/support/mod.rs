@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use nostr_sdk::prelude::*;
 use nostui::Result;
 use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
+use tokio::sync::Semaphore;
 
 /// Reached only by a failure, so generous: what it bounds is how long a broken build
 /// takes to say so.
@@ -346,6 +347,48 @@ impl WritePolicy for RefuseNotesBy {
     }
 }
 
+/// Answers nothing about one author's text notes until it is let go, and then takes them.
+#[derive(Debug)]
+struct HoldNotesBy(PublicKey, Arc<Semaphore>);
+
+impl WritePolicy for HoldNotesBy {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if event.pubkey == self.0 && event.kind == Kind::TextNote {
+                let _ = self.1.acquire().await;
+            }
+            WritePolicyResult::Accept
+        })
+    }
+}
+
+/// Refuses the first text note of one author's and takes everything after it.
+#[derive(Debug)]
+struct RefuseFirstNoteBy(PublicKey, AtomicUsize);
+
+impl WritePolicy for RefuseFirstNoteBy {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if event.pubkey == self.0
+                && event.kind == Kind::TextNote
+                && self.1.fetch_add(1, Ordering::SeqCst) == 0
+            {
+                WritePolicyResult::reject(MachineReadablePrefix::Blocked, "refused on purpose")
+            } else {
+                WritePolicyResult::Accept
+            }
+        })
+    }
+}
+
 /// A relay, and the account nostui signs in to it with.
 pub struct World {
     pub me: Keys,
@@ -363,6 +406,22 @@ impl World {
         let me = Keys::generate();
         let relay = LocalRelay::builder().write_policy(RefuseNotesBy(me.public_key()));
         Self::on(me, relay).await
+    }
+
+    pub async fn refusing_my_first_note() -> Result<Self> {
+        let me = Keys::generate();
+        let policy = RefuseFirstNoteBy(me.public_key(), AtomicUsize::new(0));
+        Self::on(me, LocalRelay::builder().write_policy(policy)).await
+    }
+
+    /// A relay that says nothing about a note by `me`, and does not store it, until the
+    /// semaphore has a permit to give.
+    pub async fn holding_notes_by(me: &Keys) -> Result<(Self, Arc<Semaphore>)> {
+        let gate = Arc::new(Semaphore::new(0));
+        let policy = HoldNotesBy(me.public_key(), Arc::clone(&gate));
+        let world = Self::on(me.clone(), LocalRelay::builder().write_policy(policy)).await?;
+
+        Ok((world, gate))
     }
 
     async fn on(me: Keys, relay: LocalRelayBuilder) -> Result<Self> {
@@ -388,6 +447,15 @@ impl World {
 
     pub fn config_with_key(&self, key: &str) -> String {
         format!(r#"{{"key": "{key}", "relays": ["{}"]}}"#, self.url)
+    }
+
+    /// [`Self::config`], with the relay of `other` added.
+    pub fn config_with_relay_of(&self, other: &Self) -> String {
+        let Ok(nsec) = self.me.secret_key().to_bech32();
+        format!(
+            r#"{{"key": "{nsec}", "relays": ["{}", "{}"]}}"#,
+            self.url, other.url
+        )
     }
 
     /// [`Self::config`], with these keybindings added: the inside of the `Home` table.

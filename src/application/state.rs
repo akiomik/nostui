@@ -11,7 +11,7 @@ use crate::{
     application::message::AppMsg,
     domain::nostr::{nip10::ReplyTagsBuilder, nip38::MusicStatus, FeedKind, Profile},
     model::{
-        editor::{Editor, Message as EditorMessage},
+        editor::{Draft, Editor, Message as EditorMessage},
         nostr::{Message as NostrMessage, Nostr, NostrOutcome},
         nostr_gateway::{CommandError, NostrCommand, PublishId},
         status_bar::{Message, StatusBar},
@@ -163,6 +163,9 @@ struct PendingPublish {
     kind: PublishKind,
     /// What was published, shown while pending and again once settled.
     message: String,
+    /// The draft it was made from, to go back to the composer if it fails. A reaction or a
+    /// repost has none.
+    draft: Option<Draft>,
 }
 
 /// Status-bar label shown while a publish is waiting for a relay's answer.
@@ -396,7 +399,7 @@ impl<'a> AppState<'a> {
 
         log::info!("{} event: {note_id}", kind.subject());
 
-        let _ = self.publish(kind, note_id, event_builder);
+        let _ = self.publish(kind, note_id, event_builder, None);
 
         Command::none()
     }
@@ -496,9 +499,14 @@ impl<'a> AppState<'a> {
         // that did; named from `kind` for the same reason the warn above it is.
         log::info!("Publishing {}: {content}", kind.subject());
 
-        // Only discard the draft once it is actually on its way: a pre-send failure is
-        // known in time to keep it. A failure the relays report later still loses it: #514.
-        if self.publish(kind, &content, event_builder) {
+        // Dated here, so that a draft that failed and is sent again as it was is the same
+        // event: a relay that had taken it after all does not get a second one.
+        let (draft, date) = self.editor.draft_to_send(Timestamp::now());
+        let event_builder = event_builder.custom_created_at(date);
+
+        // Only empty the composer once the draft is actually on its way: a pre-send failure
+        // is known in time to leave it open. One reported later brings the draft back.
+        if self.publish(kind, &content, event_builder, Some(draft)) {
             self.editor.update(EditorMessage::DraftSubmitted);
         }
 
@@ -627,8 +635,9 @@ impl<'a> AppState<'a> {
         kind: PublishKind,
         message: impl Into<String>,
         event_builder: EventBuilder,
+        draft: Option<Draft>,
     ) -> bool {
-        let id = self.begin_publish(kind, message);
+        let id = self.begin_publish(kind, message, draft);
 
         // Refused here rather than by the worker. Without a signing key every send fails,
         // so queueing it buys a round trip and a delayed error — and for a note it costs
@@ -661,7 +670,12 @@ impl<'a> AppState<'a> {
     /// A submission that never reaches the worker has to be settled instead, since no
     /// report will arrive for it — [`Self::publish`] does that, which is why the two are
     /// not called separately.
-    fn begin_publish(&mut self, kind: PublishKind, message: impl Into<String>) -> PublishId {
+    fn begin_publish(
+        &mut self,
+        kind: PublishKind,
+        message: impl Into<String>,
+        draft: Option<Draft>,
+    ) -> PublishId {
         let id = PublishId(self.next_publish_id);
         self.next_publish_id = self.next_publish_id.wrapping_add(1);
         let message = message.into();
@@ -678,6 +692,7 @@ impl<'a> AppState<'a> {
             PendingPublish {
                 kind,
                 message: message.clone(),
+                draft,
             },
         );
         self.set_status(PENDING_LABEL, message);
@@ -741,12 +756,23 @@ impl<'a> AppState<'a> {
                 }
                 self.set_status(pending.kind.settled_label(), pending.message);
             }
-            Err(reason) => self.report_publish_failure(
-                pending.kind,
-                PublishFailure::Reported,
-                &reason,
-                pending.message,
-            ),
+            Err(reason) => {
+                let cause = match pending.draft {
+                    Some(draft) => {
+                        self.editor.update(EditorMessage::DraftReturned {
+                            draft: Box::new(draft),
+                        });
+                        format!("draft kept: {reason}")
+                    }
+                    None => reason,
+                };
+                self.report_publish_failure(
+                    pending.kind,
+                    PublishFailure::Reported,
+                    &cause,
+                    pending.message,
+                );
+            }
         }
 
         Command::none()
@@ -1969,7 +1995,10 @@ mod tests {
 
         // The bar holds one line: a user with a note and a reply both in flight reads
         // this one and has to know which of them it is about.
-        assert_eq!(state.status_bar.message(), Some("[ERR: Reply] refused (h)"));
+        assert_eq!(
+            state.status_bar.message(),
+            Some("[ERR: Reply] draft kept: refused (h)")
+        );
     }
 
     #[test]

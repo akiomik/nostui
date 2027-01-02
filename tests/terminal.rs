@@ -244,7 +244,103 @@ async fn a_note_every_relay_refuses_is_not_called_posted() -> Result<()> {
     nostui.draft("n", "unwelcome")?;
     nostui.press(CTRL_P)?;
 
-    nostui.wait_for_text("[ERR: Note] no relay confirmed the event");
+    nostui.wait_for_text("[ERR: Note] draft kept: no relay confirmed the event");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_reply_comes_back_as_that_reply_and_can_be_sent_again() -> Result<()> {
+    let world = World::refusing_my_first_note().await?;
+    let alice = Keys::generate();
+    world.follow(&[&alice]).await?;
+    let target = world.note(&alice, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.select_newest()?;
+    nostui.draft("r", "a reply")?;
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[ERR: Reply] draft kept: no relay confirmed the event");
+
+    // By the key for a new note, and closed once on the way: neither makes it one.
+    for _ in 0..2 {
+        nostui.press("n")?;
+        nostui.wait_for("the reply in the composer", |screen| {
+            screen.contains("Retry reply to") && screen.contains("│a reply ")
+        });
+        nostui.press(ESC)?;
+        nostui.wait_for("the composer to close", |screen| {
+            !screen.contains("Retry reply to")
+        });
+    }
+    nostui.press("n")?;
+    nostui.wait_for_text("Retry reply to");
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[Replied] a reply");
+
+    let notes = world.events_by_me(Kind::TextNote).await?;
+    let sent: Vec<(&str, Vec<EventId>)> = notes
+        .iter()
+        .map(|note| (note.content.as_str(), note.tags.event_ids().collect()))
+        .collect();
+    assert_eq!(sent, [("a reply", vec![target.id])]);
+
+    Ok(())
+}
+
+/// The relay stores the note after nostui has given up on it, which nobody can see from
+/// the error. Takes as long as nostui waits for an answer: ten seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_a_failed_note_again_does_not_make_two_of_one_a_relay_took_late() -> Result<()> {
+    let me = Keys::generate();
+    let (world, gate) = World::holding_notes_by(&me).await?;
+    let alice = Keys::generate();
+    world.follow(&[&alice]).await?;
+    world.note(&alice, "an earlier note", 20).await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.draft("n", "only once")?;
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[ERR: Note] draft kept: no relay confirmed the event");
+    gate.add_permits(1);
+
+    nostui.press("n")?;
+    nostui.wait_for_text("Retry note");
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[Posted] only once");
+
+    assert_eq!(world.events_by_me(Kind::TextNote).await?.len(), 1);
+
+    Ok(())
+}
+
+/// One relay of the two answers, and the other says nothing for as long as this runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_slow_to_answer_a_note_holds_up_nothing_else() -> Result<()> {
+    let world = World::new().await?;
+    let alice = Keys::generate();
+    world.follow(&[&alice]).await?;
+    world.note(&alice, "an earlier note", 20).await?;
+    world.mention(&Keys::generate(), "a mention", 10).await?;
+    let (slow, _gate) = World::holding_notes_by(&world.me).await?;
+    let mut nostui = Nostui::start(&world.config_with_relay_of(&slow))?;
+    nostui.wait_for_text("an earlier note");
+
+    nostui.draft("n", "on its way")?;
+    nostui.press(CTRL_P)?;
+    nostui.wait_for_text("[Sending] on its way");
+
+    world.new_note(&alice, "written meanwhile").await?;
+    nostui.wait_for("a new note before the answer", |screen| {
+        screen.contains("written meanwhile") && screen.contains("[Sending] on its way")
+    });
+
+    nostui.press("m")?;
+    nostui.wait_for_text("a mention");
+    // The answer writes over whatever the bar says, so it has not come.
+    assert!(!nostui.screen().contains("[Posted]"), "{}", nostui.screen());
 
     Ok(())
 }
