@@ -229,12 +229,9 @@ impl<'a> TearsApp<'a> {
                 // `CLOSE`, since disconnecting ends them at the relay anyway — and nothing
                 // at all if the gateway is already disconnected.
                 //
-                // This cannot cut a publish short, even though the worker handles
-                // `Shutdown` by disconnecting and a disconnect does abort a pending `OK`
-                // wait. Every command shares one FIFO channel and the worker awaits each
-                // one inline, so while a `SendEventBuilder` is in flight the loop is inside
-                // `handle_command` rather than at its `select!`, and a `Shutdown` queued
-                // behind it is not dequeued until that send resolves.
+                // This cannot cut a publish short, though a disconnect does abort a pending
+                // `OK` wait: on `Shutdown` the worker disconnects only once every publish
+                // it was given before has its answer.
                 //
                 // What the send is not safe from is the exit itself. The quit applies
                 // synchronously since tears 0.11, so `run` can return while the worker — a

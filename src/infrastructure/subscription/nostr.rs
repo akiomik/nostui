@@ -5,7 +5,7 @@ use std::{
 };
 
 use futures::{
-    stream::{self, BoxStream},
+    stream::{self, BoxStream, FuturesUnordered},
     StreamExt,
 };
 use nostr_sdk::prelude::*;
@@ -17,7 +17,7 @@ use crate::domain::nostr::feed_filter::{
     user_feed_filters, user_load_more_filter, with_own_pubkey,
 };
 use crate::domain::nostr::FeedKind;
-use crate::model::nostr_gateway::{CommandError, Message, NostrCommand};
+use crate::model::nostr_gateway::{CommandError, Message, NostrCommand, PublishId};
 
 const CONTACT_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -241,57 +241,72 @@ impl NostrEvents {
         }
     }
 
+    /// Publish one event and report its outcome to the application.
+    ///
+    /// This waits for the relays: ten seconds for one that never answers, and ten more if
+    /// it asks for authentication. So the main loop runs it beside everything else.
+    async fn publish(
+        id: Option<PublishId>,
+        event_builder: EventBuilder,
+        client: &Client,
+        keys: Option<&Keys>,
+        msg_tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        let result: Result<(), String> = match keys {
+            Some(keys) => match event_builder.finalize(keys) {
+                // `AckPolicy::all` is nostr-sdk's default, and stating it here
+                // rather than inheriting it is what makes `relay_verdict` sound:
+                // under any other policy a relay lands in `output.success` as
+                // `Sent` — dispatched, not acknowledged — and reporting that as
+                // published is the claim this whole change removes.
+                Ok(event) => match client.send_event(&event).ack_policy(AckPolicy::all()).await {
+                    Ok(output) => Self::relay_verdict(&output),
+                    Err(e) => Err(e.to_string()),
+                },
+                Err(e) => Err(e.to_string()),
+            },
+            // Unreachable as things stand: the application refuses a publish
+            // before queueing it when there is no signing key, and the NIP-38
+            // status short-circuits for the same reason. Kept anyway — this is
+            // the layer that actually holds the keys, and a future publish path
+            // that forgot the check would otherwise sign nothing and say nothing.
+            None => Err(String::from("cannot send events in read-only mode")),
+        };
+
+        // Reported either way, when anybody is waiting. The application shows a
+        // publish as pending until this arrives, so a success that says nothing
+        // would leave it pending for good.
+        match id {
+            Some(id) => {
+                let _ = msg_tx.send(Message::EventPublished { id, result });
+            }
+            // Nobody is waiting on it, but a failure still has to land somewhere:
+            // #521 keeps it off the status bar, not out of the log. Read-only
+            // mode fails every one of these, and without this there would be no
+            // trace of it anywhere.
+            None => {
+                if let Err(reason) = result {
+                    log::error!("Untracked publish failed: {reason}");
+                }
+            }
+        }
+    }
+
     /// Run a single command and report its outcome to the application.
+    ///
+    /// Awaited by the main loop, which does nothing else meanwhile, so nothing here may
+    /// wait for a relay to answer. It is awaited, and not run beside the loop, so that a
+    /// `SubscriptionCreated` goes out before the first event of that subscription.
     async fn handle_command(
         cmd: NostrCommand,
         client: &Client,
         pubkey: PublicKey,
-        keys: Option<&Keys>,
         contact_list_cache: Arc<RwLock<Option<Vec<PublicKey>>>>,
         msg_tx: &mpsc::UnboundedSender<Message>,
     ) {
         match cmd {
-            NostrCommand::SendEventBuilder { id, event_builder } => {
-                let result: Result<(), String> = match keys {
-                    Some(keys) => match event_builder.finalize(keys) {
-                        // `AckPolicy::all` is nostr-sdk's default, and stating it here
-                        // rather than inheriting it is what makes `relay_verdict` sound:
-                        // under any other policy a relay lands in `output.success` as
-                        // `Sent` — dispatched, not acknowledged — and reporting that as
-                        // published is the claim this whole change removes.
-                        Ok(event) => {
-                            match client.send_event(&event).ack_policy(AckPolicy::all()).await {
-                                Ok(output) => Self::relay_verdict(&output),
-                                Err(e) => Err(e.to_string()),
-                            }
-                        }
-                        Err(e) => Err(e.to_string()),
-                    },
-                    // Unreachable as things stand: the application refuses a publish
-                    // before queueing it when there is no signing key, and the NIP-38
-                    // status short-circuits for the same reason. Kept anyway — this is
-                    // the layer that actually holds the keys, and a future publish path
-                    // that forgot the check would otherwise sign nothing and say nothing.
-                    None => Err(String::from("cannot send events in read-only mode")),
-                };
-
-                // Reported either way, when anybody is waiting. The application shows a
-                // publish as pending until this arrives, so a success that says nothing
-                // would leave it pending for good.
-                match id {
-                    Some(id) => {
-                        let _ = msg_tx.send(Message::EventPublished { id, result });
-                    }
-                    // Nobody is waiting on it, but a failure still has to land somewhere:
-                    // #521 keeps it off the status bar, not out of the log. Read-only
-                    // mode fails every one of these, and without this there would be no
-                    // trace of it anywhere.
-                    None => {
-                        if let Err(reason) = result {
-                            log::error!("Untracked publish failed: {reason}");
-                        }
-                    }
-                }
+            NostrCommand::SendEventBuilder { .. } => {
+                // Handled in the main loop, by `publish`: this is awaited there.
             }
             NostrCommand::AddRelay { url } => {
                 if let Err(e) = client.add_relay(&url).await {
@@ -441,44 +456,53 @@ impl NostrEvents {
             Self::initialize_home_feed(&client, pubkey, Arc::clone(&contact_list_cache), &msg_tx)
                 .await;
 
-        loop {
+        // Polled by this loop rather than spawned, so they end with it.
+        let mut publishes = FuturesUnordered::new();
+
+        let shut_down = loop {
             tokio::select! {
+                Some(()) = publishes.next() => {}
                 // Handle incoming notifications from relays
                 notification = notifications.next() => {
                     match notification {
                         Some(notif) => {
                             if msg_tx.send(Message::Notification(Box::new(notif))).is_err() {
                                 // Receiver dropped, exit loop
-                                break;
+                                break false;
                             }
                         }
                         None => {
                             // Notification channel closed, exit loop
-                            break;
+                            break false;
                         }
                     }
                 }
                 // Handle incoming commands
                 cmd = cmd_rx.recv() => {
                     match cmd {
-                        Some(NostrCommand::Shutdown) => {
-                            // Disconnect from all relays and exit
-                            client.disconnect().await;
-                            break;
+                        Some(NostrCommand::SendEventBuilder { id, event_builder }) => {
+                            publishes.push(Self::publish(id, event_builder, &client, keys.as_ref(), &msg_tx));
                         }
+                        Some(NostrCommand::Shutdown) => break true,
                         Some(cmd) => {
-                            Self::handle_command(cmd, &client, pubkey, keys.as_ref(), Arc::clone(&contact_list_cache), &msg_tx).await;
+                            Self::handle_command(cmd, &client, pubkey, Arc::clone(&contact_list_cache), &msg_tx).await;
                         }
                         None => {
                             // Command channel closed, exit loop
-                            break;
+                            break false;
                         }
                     }
                 }
             }
-        }
+        };
 
         Self::report_unsent(&mut cmd_rx, &msg_tx).await;
+
+        // Before disconnecting, which fails whatever is still waiting for its answer.
+        while publishes.next().await.is_some() {}
+        if shut_down {
+            client.disconnect().await;
+        }
     }
 
     /// Fail every publish still queued when the worker stops.
@@ -560,7 +584,6 @@ impl SubscriptionSource for NostrEvents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::nostr_gateway::PublishId;
     use futures::StreamExt;
 
     fn relay_url(url: &str) -> RelayUrl {
