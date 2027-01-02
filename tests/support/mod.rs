@@ -368,6 +368,22 @@ impl WritePolicy for HoldNotesBy {
     }
 }
 
+/// Refuses to answer any query.
+#[derive(Debug)]
+struct RefuseQueries;
+
+impl QueryPolicy for RefuseQueries {
+    fn admit_query<'a>(
+        &'a self,
+        _query: &'a mut Filter,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
+        Box::pin(async {
+            QueryPolicyResult::reject(MachineReadablePrefix::Blocked, "refused on purpose")
+        })
+    }
+}
+
 /// Refuses the first text note of one author's and takes everything after it.
 #[derive(Debug)]
 struct RefuseFirstNoteBy(PublicKey, AtomicUsize);
@@ -424,6 +440,14 @@ impl World {
         let world = Self::on(me.clone(), LocalRelay::builder().write_policy(policy)).await?;
 
         Ok((world, gate))
+    }
+
+    pub async fn refusing_queries() -> Result<Self> {
+        Self::on(
+            Keys::generate(),
+            LocalRelay::builder().query_policy(RefuseQueries),
+        )
+        .await
     }
 
     /// A relay on a port of the caller's choice.

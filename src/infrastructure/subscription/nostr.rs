@@ -140,6 +140,9 @@ impl Links {
 struct Subscriptions {
     client: Client,
     wanted: HashMap<SubscriptionId, Filter>,
+    /// What the relays have answered to each subscription not yet answered by all of them:
+    /// that there is no more, or why they refuse it.
+    unanswered: HashMap<SubscriptionId, HashMap<RelayUrl, Result<(), String>>>,
 }
 
 impl Subscriptions {
@@ -147,6 +150,7 @@ impl Subscriptions {
         Self {
             client,
             wanted: HashMap::new(),
+            unanswered: HashMap::new(),
         }
     }
 
@@ -154,6 +158,7 @@ impl Subscriptions {
     async fn add(&mut self, filter: Filter) -> SubscriptionId {
         let id = SubscriptionId::generate();
         self.wanted.insert(id.clone(), filter.clone());
+        self.unanswered.insert(id.clone(), HashMap::new());
         match self.client.subscribe(filter).with_id(id.clone()).await {
             Ok(output) => {
                 for (url, error) in output.failed {
@@ -168,10 +173,64 @@ impl Subscriptions {
 
     async fn remove(&mut self, id: &SubscriptionId) {
         self.wanted.remove(id);
+        self.unanswered.remove(id);
         match self.client.unsubscribe(id).await {
             Ok(_) => log::info!("Unsubscribed from {id:?}"),
             Err(e) => log::warn!("Failed to unsubscribe from {id:?}: {e}"),
         }
+    }
+
+    /// Take note of a relay that has sent all it had for a subscription, or closed it.
+    fn observe(&mut self, notification: &ClientNotification) {
+        let ClientNotification::Message { relay_url, message } = notification else {
+            return;
+        };
+        match message.as_ref() {
+            RelayMessage::EndOfStoredEvents(id) => {
+                if let Some(answers) = self.unanswered.get_mut(id.as_ref()) {
+                    answers.insert(relay_url.clone(), Ok(()));
+                }
+            }
+            RelayMessage::Closed {
+                subscription_id,
+                message,
+            } => {
+                log::warn!("{relay_url} closed {subscription_id}: {message}");
+                if let Some(answers) = self.unanswered.get_mut(subscription_id.as_ref()) {
+                    // One that had sent everything before it closed did not refuse.
+                    answers
+                        .entry(relay_url.clone())
+                        .or_insert_with(|| Err(message.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The subscriptions that, by now, every connected relay has answered. Each is
+    /// returned once, with the reasons if all it got was refusals.
+    fn take_answered(&mut self, links: &Links) -> Vec<(SubscriptionId, Result<(), String>)> {
+        self.unanswered
+            .extract_if(|_, answers| {
+                !answers.is_empty()
+                    && links
+                        .0
+                        .iter()
+                        .all(|(url, link)| *link != Link::Connected || answers.contains_key(url))
+            })
+            .map(|(id, answers)| {
+                let refusals: HashMap<_, _> = answers
+                    .iter()
+                    .filter_map(|(url, answer)| Some((url.clone(), answer.clone().err()?)))
+                    .collect();
+                let result = if refusals.len() == answers.len() {
+                    Err(NostrEvents::summarise_failures(&refusals))
+                } else {
+                    Ok(())
+                };
+                (id, result)
+            })
+            .collect()
     }
 
     /// Subscribe to what a relay that has just been reached is missing.
@@ -257,6 +316,19 @@ impl NostrEvents {
             let _ = msg_tx.send(Message::SubscriptionCreated {
                 feed: feed.clone(),
                 subscription_id,
+            });
+        }
+    }
+
+    fn report_answered(
+        subscriptions: &mut Subscriptions,
+        links: &Links,
+        msg_tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        for (subscription_id, result) in subscriptions.take_answered(links) {
+            let _ = msg_tx.send(Message::SubscriptionAnswered {
+                subscription_id,
+                result,
             });
         }
     }
@@ -615,6 +687,8 @@ impl NostrEvents {
                                 log::info!("{relay_url} is {status}: {now:?}");
                                 let _ = msg_tx.send(Message::ConnectionsChanged(now));
                             }
+                            // Nothing waits for a relay that is gone.
+                            Self::report_answered(&mut subscriptions, &links, &msg_tx);
                         }
                         // Some were missed, so what they said is looked up instead
                         Err(RecvError::Lagged(_)) => {
@@ -638,10 +712,12 @@ impl NostrEvents {
                                 None => Some(notif),
                             };
                             let Some(notif) = notif else { continue };
+                            subscriptions.observe(&notif);
                             if msg_tx.send(Message::Notification(Box::new(notif))).is_err() {
                                 // Receiver dropped, exit loop
                                 break false;
                             }
+                            Self::report_answered(&mut subscriptions, &links, &msg_tx);
                         }
                         None => {
                             // Notification channel closed, exit loop
@@ -755,6 +831,8 @@ impl SubscriptionSource for NostrEvents {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
     use futures::StreamExt;
 
@@ -1017,6 +1095,82 @@ mod tests {
         ] {
             links.observe(url(), status);
             assert_eq!(links.count(), expected, "after {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscription_is_answered_once_no_connected_relay_is_left_to() {
+        let (fast, slow) = ("wss://fast.example.com", "wss://slow.example.com");
+        let mut links = Links::default();
+        for url in [fast, slow] {
+            links.observe(relay_url(url), RelayStatus::Connected);
+        }
+        links.observe(
+            relay_url("wss://gone.example.com"),
+            RelayStatus::Disconnected,
+        );
+        let mut subscriptions = Subscriptions::new(Client::default());
+        let id = subscriptions.add(Filter::new()).await;
+        let eose = |from| {
+            message(
+                from,
+                RelayMessage::EndOfStoredEvents(Cow::Owned(id.clone())),
+            )
+        };
+
+        assert_eq!(subscriptions.take_answered(&links), []);
+        subscriptions.observe(&eose(fast));
+        assert_eq!(subscriptions.take_answered(&links), []);
+
+        // By its answer, or by going away.
+        let mut without_slow = Links(links.0.clone());
+        without_slow.observe(relay_url(slow), RelayStatus::Disconnected);
+        for (answer, links) in [(Some(eose(slow)), links), (None, without_slow)] {
+            let mut subscriptions = Subscriptions {
+                client: Client::default(),
+                wanted: HashMap::new(),
+                unanswered: subscriptions.unanswered.clone(),
+            };
+            if let Some(answer) = answer {
+                subscriptions.observe(&answer);
+            }
+
+            assert_eq!(subscriptions.take_answered(&links), [(id.clone(), Ok(()))]);
+            assert_eq!(subscriptions.take_answered(&links), [], "only once");
+        }
+    }
+
+    /// One relay refusing is no news while another has answered.
+    #[tokio::test]
+    async fn a_subscription_has_failed_only_if_every_relay_refused_it() {
+        let (a, b) = ("wss://a.example.com", "wss://b.example.com");
+        let mut links = Links::default();
+        for url in [a, b] {
+            links.observe(relay_url(url), RelayStatus::Connected);
+        }
+        let mut subscriptions = Subscriptions::new(Client::default());
+        for (from_b, expected) in [
+            (true, Ok(())),
+            (
+                false,
+                Err(String::from(
+                    "wss://a.example.com: blocked: no, wss://b.example.com: blocked: no",
+                )),
+            ),
+        ] {
+            let id = subscriptions.add(Filter::new()).await;
+            let eose = RelayMessage::EndOfStoredEvents(Cow::Owned(id.clone()));
+            let closed = RelayMessage::Closed {
+                subscription_id: Cow::Owned(id.clone()),
+                message: Cow::Borrowed("blocked: no"),
+            };
+            if from_b {
+                subscriptions.observe(&message(b, eose));
+            }
+            subscriptions.observe(&message(b, closed.clone()));
+            subscriptions.observe(&message(a, closed));
+
+            assert_eq!(subscriptions.take_answered(&links), [(id, expected)]);
         }
     }
 

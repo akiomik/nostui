@@ -96,7 +96,7 @@ mod tests {
     use ratatui::Terminal;
 
     use crate::model::editor::Message as EditorMessage;
-    use crate::model::status_bar::Message as StatusBarMessage;
+    use crate::model::status_bar::{Line, Message as StatusBarMessage, Source, Standing};
 
     use super::*;
 
@@ -112,10 +112,12 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(40, 8)).expect("test terminal");
         let mut components = Components::new();
         let mut state = AppState::default();
-        state.status_bar.update(StatusBarMessage::MessageChanged {
+        state.status_bar.update(StatusBarMessage::Written(Line {
+            source: Source::NowPlaying,
+            standing: Standing::Notice,
             label: "Probe".to_owned(),
-            message: "probe message".to_owned(),
-        });
+            text: "probe message".to_owned(),
+        }));
 
         terminal
             .draw(|frame| components.render(frame, &state))

@@ -145,7 +145,10 @@ side-effect-free `update`. Key modules/types:
   attempted and abandoned: faithfully reconstructing the `TextArea` (history
   included) would mean replaying every keystroke on each render, so the coupling
   is a deliberate, contained exception rather than a layering bug.
-- `model::status_bar`.
+- `model::status_bar` — the message line. A writer says what its line is about and how
+  much it matters (`Standing`), and the bar decides whether it is shown: nobody looks
+  at what is there first. A failure stays until it is dismissed.
+- `model::now_playing` — the track of each media player, and which of them to name.
 - `model::nostr` — connection state: tracks the per-feed subscriptions, how many
   relays are connected, and whether the worker is ready. It does **not** hold the command sender (the
   application does); its `update` reports an `Option<NostrOutcome>` instead of
@@ -291,8 +294,8 @@ the status bar, with no inward layer reaching outward:
    `ConnectRelayFailed`).
 2. `runtime` receives it in `handle_nostr_subscription_message` and calls the
    use case `AppState::notify_subscription_error(error)`.
-3. That use case updates `model::status_bar` with an error message
-   (`Message::ErrorMessageChanged`, labelled `Nostr`).
+3. That use case writes a line of `Standing::Failure` to `model::status_bar`,
+   labelled `Nostr`.
 4. `presentation`'s `StatusBarWidget` renders it on the next frame.
 
 Relay shutdown follows the same shape via `RelayPoolNotification::Shutdown` →

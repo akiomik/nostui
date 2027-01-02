@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use nostr_sdk::prelude::*;
-use nowhear::{MediaEvent, MediaSourceError};
+use nowhear::{MediaEvent, MediaSourceError, PlaybackState};
 use ratatui::prelude::*;
 use tears::prelude::*;
 use tears::subscription::terminal::TerminalEvents;
@@ -18,6 +18,7 @@ use crate::application::state::AppState;
 use crate::infrastructure::subscription::media::MediaEvents;
 use crate::infrastructure::subscription::nostr::NostrEvents;
 use crate::model::nostr_gateway::Message as NostrSubscriptionMessage;
+use crate::model::now_playing::Message as NowPlayingMessage;
 use crate::presentation::components::Components;
 
 /// Initialization flags for the Tears application
@@ -409,8 +410,11 @@ impl<'a> TearsApp<'a> {
             return Command::none();
         }
 
-        // Clear any status message before handling the operation.
-        let _ = self.state.clear_status_message();
+        // `Deselect` is what `Esc` does, and the one that takes a failure away.
+        let _ = match msg {
+            TimelineMsg::Deselect => self.state.dismiss_status(),
+            _ => self.state.move_on_from_status(),
+        };
 
         match msg {
             TimelineMsg::ScrollUp => self.state.scroll_up(),
@@ -472,10 +476,11 @@ impl<'a> TearsApp<'a> {
 
     /// Handle media messages
     ///
-    /// A track change is the only thing here that can reach the screen, via the NIP-38
+    /// A track change reaches the screen via the NIP-38
     /// status line — and only if `MusicStatus` accepts it, which `publish_music_status`
-    /// decides. The other events nowhear reports — pausing, seeking, changing the
-    /// volume, a player coming or going — are displayed nowhere at all, so they decline
+    /// decides — and a player that stops or goes takes that line away. The other events
+    /// nowhear reports — seeking, changing the volume — are displayed nowhere at all, so
+    /// they decline
     /// the redraw they would otherwise cost. Without that, nudging the volume of a
     /// player nostui is watching repaints the whole timeline.
     ///
@@ -489,13 +494,27 @@ impl<'a> TearsApp<'a> {
     /// and reports only once it has given up. That does reach the screen.
     fn handle_media_msg(&mut self, msg: Result<MediaEvent, MediaSourceError>) -> Command<AppMsg> {
         match msg {
-            Ok(MediaEvent::TrackChanged { track, .. }) => self.state.publish_music_status(track),
+            Ok(MediaEvent::TrackChanged { player_name, track }) => {
+                self.state.publish_music_status(player_name, track)
+            }
+            Ok(MediaEvent::StateChanged {
+                player_name: player,
+                state,
+            }) => self.state.update_now_playing(match state {
+                PlaybackState::Playing => NowPlayingMessage::Resumed { player },
+                PlaybackState::Paused | PlaybackState::Stopped => {
+                    NowPlayingMessage::Interrupted { player }
+                }
+            }),
+            Ok(MediaEvent::PlayerRemoved {
+                player_name: player,
+            }) => self
+                .state
+                .update_now_playing(NowPlayingMessage::Gone { player }),
             Ok(
-                MediaEvent::StateChanged { .. }
-                | MediaEvent::PositionChanged { .. }
+                MediaEvent::PositionChanged { .. }
                 | MediaEvent::VolumeChanged { .. }
-                | MediaEvent::PlayerAdded { .. }
-                | MediaEvent::PlayerRemoved { .. },
+                | MediaEvent::PlayerAdded { .. },
             ) => Command::none().without_redraw(),
             Err(e) => self.state.report_media_stopped(&e),
         }
@@ -535,6 +554,10 @@ impl<'a> TearsApp<'a> {
                 feed,
                 subscription_id,
             } => self.state.track_subscription_created(feed, subscription_id),
+            NostrSubscriptionMessage::SubscriptionAnswered {
+                subscription_id,
+                result,
+            } => self.state.subscription_answered(&subscription_id, result),
             NostrSubscriptionMessage::HomeFeedRestarted => self.state.restart_home_feed(),
             NostrSubscriptionMessage::ContactListMissing => {
                 self.state.notify_contact_list_missing()
@@ -601,7 +624,7 @@ mod tests {
     use crate::application::config::Config;
     use crate::domain::nostr::FeedKind;
     use crate::model::editor::Message as EditorMessage;
-    use crate::model::status_bar::Message as StatusBarMessage;
+    use crate::model::status_bar::{Line, Message as StatusBarMessage, Source, Standing};
     use crate::model::timeline::Message as TimelineMessage;
 
     /// Create flags for a test app instance
@@ -667,12 +690,12 @@ mod tests {
             .state
             .timeline
             .update(TimelineMessage::FirstItemSelected);
-        app.state
-            .status_bar
-            .update(StatusBarMessage::MessageChanged {
-                label: "Test".to_owned(),
-                message: "test message".to_owned(),
-            });
+        app.state.status_bar.update(StatusBarMessage::Written(Line {
+            source: Source::NowPlaying,
+            standing: Standing::Notice,
+            label: "Test".to_owned(),
+            text: "test message".to_owned(),
+        }));
 
         // KeyAction::Unselect should delegate to TimelineMsg::Deselect
         // We test the end result by calling TimelineMsg::Deselect directly
@@ -701,12 +724,12 @@ mod tests {
             .state
             .timeline
             .update(TimelineMessage::ItemSelected { index: 5 });
-        app.state
-            .status_bar
-            .update(StatusBarMessage::MessageChanged {
-                label: "Test".to_owned(),
-                message: "test message".to_owned(),
-            });
+        app.state.status_bar.update(StatusBarMessage::Written(Line {
+            source: Source::NowPlaying,
+            standing: Standing::Notice,
+            label: "Test".to_owned(),
+            text: "test message".to_owned(),
+        }));
 
         // Simulate Escape key press and execute the TimelineMsg::Deselect directly
         let _ = app.update(AppMsg::Timeline(TimelineMsg::Deselect));
@@ -722,17 +745,20 @@ mod tests {
         assert!(app.state.startup.is_in_progress());
 
         // Simulate the "loading..." status message shown during startup
-        app.state
-            .status_bar
-            .update(StatusBarMessage::MessageChanged {
-                label: "Home".to_owned(),
-                message: "loading...".to_owned(),
-            });
+        app.state.status_bar.update(StatusBarMessage::Written(Line {
+            source: Source::NowPlaying,
+            standing: Standing::Notice,
+            label: "Home".to_owned(),
+            text: "loading...".to_owned(),
+        }));
 
         // During startup, a timeline operation is ignored and the status message
         // is preserved (the gate returns before clearing it).
         let _ = app.update(AppMsg::Timeline(TimelineMsg::Deselect));
-        assert_eq!(app.state.status_bar.message(), Some("[Home] loading..."));
+        assert_eq!(
+            app.state.status_bar.message().as_deref(),
+            Some("[Home] loading...")
+        );
 
         // Once startup completes, the same operation goes through and
         // clears the status message.
@@ -757,7 +783,7 @@ mod tests {
             let _ = app.update(AppMsg::Nostr(NostrMsg::SubscriptionMessage(message)));
 
             assert!(!app.state.startup.is_in_progress());
-            assert_eq!(app.state.status_bar.message(), Some(bar));
+            assert_eq!(app.state.status_bar.message().as_deref(), Some(bar));
         }
     }
 
@@ -1206,7 +1232,7 @@ mod tests {
             .open_author_timeline(Keys::generate().public_key());
         let _ = app.state.select_tab(0);
         let _ = app.state.select_note(2);
-        let _ = app.state.clear_status_message();
+        let _ = app.state.dismiss_status();
 
         Ok(app)
     }
@@ -1222,7 +1248,7 @@ mod tests {
             tabs: app.state.timeline.tabs().len(),
             selected: app.state.timeline.selected_index(),
             composing: app.state.editor.is_active(),
-            status: app.state.status_bar.message().map(str::to_owned),
+            status: app.state.status_bar.message(),
         };
         let after = |action| -> Result<Shown> {
             let mut app = app_in_the_middle_of_everything(&author)?;
@@ -1383,7 +1409,7 @@ mod tests {
 
         assert!(store.redraw_requested());
         assert_eq!(
-            store.state().state.status_bar.message(),
+            store.state().state.status_bar.message().as_deref(),
             Some("[ERR: Note] nothing to post")
         );
         store.finish();
@@ -1427,8 +1453,8 @@ mod tests {
 
         assert!(store.redraw_requested());
         assert_eq!(
-            store.state().state.status_bar.message(),
-            Some("[Music] Song - Artist")
+            store.state().state.status_bar.message().as_deref(),
+            Some("[Playing] Song - Artist")
         );
         store.finish();
     }
@@ -1447,6 +1473,56 @@ mod tests {
 
         assert!(!store.redraw_requested());
         store.finish();
+    }
+
+    /// The line says what is playing, so it goes with the track it names.
+    #[test]
+    fn the_now_playing_line_goes_when_the_track_does() {
+        let track = |duration| MediaEvent::TrackChanged {
+            player_name: "Spotify".to_owned(),
+            track: Track {
+                title: "Song".to_owned(),
+                artist: vec!["Artist".to_owned()],
+                duration,
+                album: None,
+                album_artist: vec![],
+                track_number: None,
+                artwork: None,
+            },
+        };
+        let state = |state| MediaEvent::StateChanged {
+            player_name: "Spotify".to_owned(),
+            state,
+        };
+        for over in [
+            state(PlaybackState::Paused),
+            state(PlaybackState::Stopped),
+            MediaEvent::PlayerRemoved {
+                player_name: "Spotify".to_owned(),
+            },
+            // One that cannot be shown.
+            track(None),
+        ] {
+            let mut store = TestStore::<TearsApp<'static>>::new(create_test_flags());
+            store.send(AppMsg::Media(Ok(track(Some(Duration::from_secs(180))))));
+
+            store.send(AppMsg::Media(Ok(over.clone())));
+
+            assert!(store.redraw_requested(), "{over:?}");
+            assert_eq!(store.state().state.status_bar.message(), None, "{over:?}");
+
+            // Paused or stopped, the player goes on with the track without naming it.
+            if matches!(over, MediaEvent::StateChanged { .. }) {
+                store.send(AppMsg::Media(Ok(state(PlaybackState::Playing))));
+                assert!(store.redraw_requested(), "{over:?}");
+                assert_eq!(
+                    store.state().state.status_bar.message().as_deref(),
+                    Some("[Playing] Song - Artist"),
+                    "{over:?}"
+                );
+            }
+            store.finish();
+        }
     }
 
     /// `handle_timeline_msg` clears the status bar before it dispatches, so a timeline
@@ -1472,7 +1548,7 @@ mod tests {
                 event: Cow::Owned(create_test_note()),
             }),
         }));
-        store.send(AppMsg::System(SystemMsg::ShowError("boom".to_owned())));
+        store.send(AppMsg::Timeline(TimelineMsg::OpenMentionTimeline));
         assert!(store.state().state.status_bar.message().is_some());
 
         // Nothing is selected, so reacting has nothing to submit — but the bar was
@@ -1517,7 +1593,7 @@ mod tests {
 
         assert!(store.redraw_requested());
         assert_eq!(
-            store.state().state.status_bar.message(),
+            store.state().state.status_bar.message().as_deref(),
             Some("[ERR: Music] stopped watching media players: Platform not supported")
         );
         store.finish();

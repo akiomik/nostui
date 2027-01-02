@@ -102,7 +102,10 @@ impl<'a> Widget for StatusBarWidget<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::nostr::Profile, model::status_bar::Message};
+    use crate::{
+        domain::nostr::Profile,
+        model::status_bar::{Line, Message, Source, Standing},
+    };
 
     fn create_test_pubkey() -> PublicKey {
         // Use a fixed test public key
@@ -130,10 +133,12 @@ mod tests {
         let pubkey = create_test_pubkey();
         // Carrying a message, so a `new` that stored `StatusBar::default()` fails here.
         let mut status_bar = StatusBar::default();
-        status_bar.update(Message::MessageChanged {
+        status_bar.update(Message::Written(Line {
+            source: Source::Application,
+            standing: Standing::Notice,
             label: String::from("Info"),
-            message: String::from("Connected"),
-        });
+            text: String::from("Connected"),
+        }));
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
@@ -270,10 +275,12 @@ mod tests {
     fn render_with_message() {
         let pubkey = create_test_pubkey();
         let mut status_bar = StatusBar::default();
-        status_bar.update(Message::MessageChanged {
+        status_bar.update(Message::Written(Line {
+            source: Source::Application,
+            standing: Standing::Notice,
             label: "Info".to_string(),
-            message: "Test message".to_string(),
-        });
+            text: "Test message".to_string(),
+        }));
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
@@ -298,10 +305,12 @@ mod tests {
     fn render_with_error_message() {
         let pubkey = create_test_pubkey();
         let mut status_bar = StatusBar::default();
-        status_bar.update(Message::ErrorMessageChanged {
+        status_bar.update(Message::Written(Line {
+            source: Source::Application,
+            standing: Standing::Failure,
             label: "Network".to_string(),
-            message: "Connection failed".to_string(),
-        });
+            text: "Connection failed".to_string(),
+        }));
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,
@@ -392,10 +401,12 @@ mod tests {
     fn render_large_area() {
         let pubkey = create_test_pubkey();
         let mut status_bar = StatusBar::default();
-        status_bar.update(Message::MessageChanged {
+        status_bar.update(Message::Written(Line {
+            source: Source::Application,
+            standing: Standing::Notice,
             label: "Info".to_string(),
-            message: "Test".to_string(),
-        });
+            text: "Test".to_string(),
+        }));
         let ctx = ViewContext {
             user_pubkey: pubkey,
             user_profile: None,

@@ -108,7 +108,7 @@ Options:
 | `j` `down`            | Scroll down (load more at bottom)   |
 | `home` `g`            | Scroll to top                       |
 | `end` `Shift-g`       | Scroll to bottom                    |
-| `esc`                 | Unselect, or close the input form   |
+| `esc`                 | Unselect, clear an error, or cancel |
 | `n`                   | New text note                       |
 | `Ctrl-p`              | Submit text note                    |
 | `r`                   | Reply to the selected note          |

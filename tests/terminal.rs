@@ -246,6 +246,41 @@ async fn a_note_every_relay_refuses_is_not_called_posted() -> Result<()> {
 
     nostui.wait_for_text("[ERR: Note] draft kept: no relay confirmed the event");
 
+    // The answer can come while a key is held down, and is still there after it.
+    nostui.press("ggGjk")?;
+    nostui.press("m")?;
+    nostui.wait_for("another tab, and the error", |screen| {
+        screen.contains("No notes to display") && screen.contains("[ERR: Note]")
+    });
+    nostui.press(ESC)?;
+    nostui.wait_for("the error to go", |screen| !screen.contains("[ERR"));
+
+    Ok(())
+}
+
+/// A new account on a relay that has nothing for it: nothing arrives to end a wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_notes_at_all_nothing_says_loading_and_the_keys_work() -> Result<()> {
+    let world = World::new().await?;
+    let mut nostui = Nostui::start(&world.config())?;
+    nostui.wait_for_text("[Home] loaded");
+
+    nostui.press("m")?;
+    nostui.wait_for_text("[Mention] loaded");
+
+    Ok(())
+}
+
+/// Which is not the same as having nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_will_not_send_any_notes_is_an_error() -> Result<()> {
+    let world = World::refusing_queries().await?;
+
+    let nostui = Nostui::start(&world.config())?;
+
+    nostui.wait_for_text("[ERR: Home] no relay would send the notes");
+    assert!(nostui.screen().contains("blocked"), "{}", nostui.screen());
+
     Ok(())
 }
 
@@ -714,7 +749,7 @@ async fn a_track_is_shown_even_if_the_session_bus_was_late() -> Result<()> {
     bus.start()?;
     let player = tokio::spawn(async move { bus.play("Song", "Artist").await });
 
-    nostui.wait_for_text("[Music] Song - Artist");
+    nostui.wait_for_text("[Playing] Song - Artist");
     player.abort();
 
     Ok(())

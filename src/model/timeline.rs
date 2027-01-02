@@ -47,6 +47,10 @@ pub enum Message {
     FeedRestarted {
         feed: FeedKind,
     },
+    /// The relays refused to send the older notes of a feed.
+    OlderNotesRefused {
+        feed: FeedKind,
+    },
     TabSelected {
         index: usize,
     },
@@ -243,6 +247,10 @@ impl Timeline {
                 if let Some(index) = self.find_tab_by_feed(&feed) {
                     self.tabs[index] = TimelineTab::new(feed);
                 }
+            }
+            Message::OlderNotesRefused { feed } => {
+                let index = self.find_tab_by_feed(&feed)?;
+                return self.tabs[index].update(TabMessage::OlderNotesRefused);
             }
             Message::TabRemoved { index } => {
                 // Validate index
