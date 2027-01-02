@@ -36,9 +36,9 @@ const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 /// on its last error would be restarted by that very error, with every delay forgotten
 /// (#529).
 ///
-/// It can only act on a source that says it failed. On Linux, nowhear 0.5 stays silent
-/// when the session bus goes away after the source has started, which looks the same as
-/// a paused player, so "now playing" then stops until nostui is restarted.
+/// It can only act on a source that says it failed. On Linux, nowhear before 0.5.3 stays
+/// silent when the session bus goes away after the source has started, which looks the
+/// same as a paused player.
 #[derive(Clone, Debug, Default)]
 pub struct MediaEvents;
 

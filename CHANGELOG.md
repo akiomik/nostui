@@ -19,7 +19,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 - `key` in the configuration, which takes an `npub` as well as an `nsec`. With
   an `npub`, nostui is read-only
 - `nip-38` in the configuration, which broadcasts the track you are playing as
-  your music status. It is off unless you turn it on
+  your music status. It is off unless you turn it on. When nostui cannot tell
+  what is playing it tries again, and the status bar says so once it gives up
 - A reply names the people it mentions, rather than showing only the ID of the
   note it answers
 - A note shows the client it was posted from, when it says
