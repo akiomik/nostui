@@ -97,6 +97,10 @@ impl Nostui {
         command.env("NOSTUI_CONFIG", &directory);
         command.env("NOSTUI_DATA", &directory);
         command.env("RUST_LOG", "nostui=info");
+        // CI asks for backtraces, and one is taller than the screen: it scrolls the
+        // error it belongs to out of sight.
+        command.env("RUST_BACKTRACE", "0");
+        command.env_remove("RUST_LIB_BACKTRACE");
         let child = pty
             .slave
             .spawn_command(command)
