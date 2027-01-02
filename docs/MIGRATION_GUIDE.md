@@ -29,8 +29,8 @@ table names. It stays in the same directory.
 | parse the output of `--version` | [The commit is gone](#changed---version-no-longer-includes-the-commit) |
 | use the crate as a library | [It is not supported](#the-crate-as-a-library) |
 
-**Do this before 0.3.0.** Until then it only puts a warning in the log, which is
-`nostui.log` in the data directory that `nostui --version` prints:
+**Do this before 0.3.0**, which does not start otherwise. Until then nostui works, and
+lists what to change above the status bar:
 
 | If your configuration has | Do this |
 | --- | --- |
@@ -130,7 +130,7 @@ Press `Esc` to close the input first, then quit.
 
 **What changed:**
 - The `Suspend` action is gone, and with it `Ctrl-z`, which was bound to it
-- A configuration that still binds a key to `Suspend` is read as before. The key does nothing, and a warning in the log names the binding
+- A configuration that still binds a key to `Suspend` is read as before. The key does nothing, and nostui names the binding above the status bar until you remove it
 - `Tick`, `Render`, `Resume`, `Refresh` and `Help` were accepted as action names too, and are treated in the same way
 - From 0.3.0, nostui will refuse to start with any of these names, as it does with any other unknown action
 
@@ -138,7 +138,7 @@ Press `Esc` to close the input first, then quit.
 
 Quit with `q` and start nostui again when you need it, or keep it in another window of your terminal.
 
-Remove any bindings to these names before 0.3.0. That also stops the warning:
+Remove any bindings to these names before 0.3.0:
 
 ```diff
 {
@@ -182,7 +182,7 @@ Nothing, unless a script of yours parses that line.
 
 #### Removed: `styles`
 
-`styles` is ignored, whatever it holds, and a warning in the log says so. No version of nostui has drawn anything with it. From 0.3.0 the warning goes away too, and `styles` is treated like any other name nostui does not know.
+`styles` is ignored, whatever it holds, and a warning says so in the log, which is `nostui.log` in the data directory that `nostui --version` prints. No version of nostui has drawn anything with it. From 0.3.0 the warning goes away too, and `styles` is treated like any other name nostui does not know.
 
 There is nothing you need to do. Remove `styles` from your configuration file to stop the warning.
 
@@ -192,7 +192,7 @@ There is nothing you need to do. Remove `styles` from your configuration file to
 
 **What changed:**
 - `key` replaces `privatekey`. It also takes an `npub...` public key, with which nostui is read-only
-- `privatekey` keeps working throughout 0.2.x, with a warning in the log, and **will be removed in 0.3.0**
+- `privatekey` keeps working throughout 0.2.x, with a notice above the status bar, and **will be removed in 0.3.0**
 - When both are set, only `key` is used. A `key` that does not parse is an error, and does not fall back to `privatekey`
 
 **What to do:**

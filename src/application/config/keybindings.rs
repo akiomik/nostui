@@ -34,6 +34,8 @@ pub(super) struct UserKeyBindings {
     /// default on one of these would make a key that did nothing in v0.1.1 act, and `f`
     /// and `t` publish.
     unbound: HashSet<KeyEvent>,
+    /// The same bindings as somebody wrote them, to be told which ones to delete.
+    retired: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -98,6 +100,7 @@ impl UserKeyBindings {
                         "`{name}`{file} is ignored: nostui no longer has the action \
                          `{action}`, and will refuse to start with it from 0.3.0"
                     ));
+                    read.retired.push(format!("{raw_key} ({action})"));
                     read.unbound.insert(key);
                 } else {
                     let action = Action::deserialize(action.into_deserializer())
@@ -108,6 +111,17 @@ impl UserKeyBindings {
         }
 
         Ok(read)
+    }
+
+    /// What keeps these from working in 0.3.0. All in one, since this is shown for as long
+    /// as nostui runs and every line of it is one the timeline does not have.
+    pub(super) fn change(&self) -> Option<String> {
+        (!self.retired.is_empty()).then(|| {
+            format!(
+                "delete from `keybindings.{HOME}`: {}",
+                self.retired.join(", ")
+            )
+        })
     }
 
     /// These keybindings, with `defaults` on the keys they say nothing about.

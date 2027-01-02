@@ -491,6 +491,53 @@ async fn a_v0_1_1_configuration_signs_in_and_its_retired_keys_do_nothing() -> Re
     Ok(())
 }
 
+/// Somebody who never opens the log has to learn of it from using nostui, so it has to
+/// outlast what else the screen has to say: the status bar moves on, and the composer
+/// covers half of the timeline.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_0_3_0_refuses_stays_on_the_screen_while_nostui_is_used() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let says_what_to_change = |screen: &str| {
+        [
+            "before nostui 0.3.0",
+            "rename `privatekey` to `key`",
+            "delete from `keybindings.Home`: <Ctrl-z> (Suspend), <f> (Refresh)",
+        ]
+        .iter()
+        .all(|text| screen.contains(text))
+    };
+    let mut nostui = Nostui::start(&world.v0_1_1_config())?;
+
+    nostui.wait_for("the note, and what to change", |screen| {
+        screen.contains("an earlier note") && says_what_to_change(screen)
+    });
+    nostui.select_newest()?;
+    nostui.press("t")?;
+    nostui.wait_for("it beside a later message", |screen| {
+        screen.contains("[Reposted]") && says_what_to_change(screen)
+    });
+    nostui.draft("n", "a draft")?;
+    nostui.wait_for("it beside the composer", |screen| {
+        screen.contains("a draft") && says_what_to_change(screen)
+    });
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configuration_0_3_0_accepts_is_told_nothing() -> Result<()> {
+    let world = World::new().await?;
+    world.note(&world.me, "an earlier note", 20).await?;
+    let nostui = Nostui::start(&world.config())?;
+
+    nostui.wait_for_text("an earlier note");
+
+    assert!(!nostui.screen().contains("0.3.0"), "{}", nostui.screen());
+
+    Ok(())
+}
+
 /// Each of these once started nostui with the setting dropped, or as another account.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_configuration_that_would_be_misread_is_refused_before_the_screen_is_taken() -> Result<()>

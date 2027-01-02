@@ -48,6 +48,11 @@ pub struct Config {
     /// and the file, and what it ignores has to reach the log.
     #[serde(skip)]
     pub keybindings: keybindings::KeyBindings,
+    /// What to change in the configuration before 0.3.0, which does not start with it as
+    /// it is. Shown for as long as nostui runs: a warning in the log reaches nobody who
+    /// does not look for one. What 0.3.0 only ignores does not belong here.
+    #[serde(skip)]
+    pub before_0_3_0: Vec<String>,
     #[serde(default)]
     #[cfg_attr(
         test,
@@ -130,6 +135,12 @@ impl Credentials {
         Err(ConfigError::Message(
             "`key` is not set. It takes your nsec, or an npub to start read-only".to_owned(),
         ))
+    }
+
+    /// What keeps these from working in 0.3.0. A `privatekey` beside a `key` does not.
+    fn change(&self) -> Option<String> {
+        (self.key.expose_secret().is_empty() && !self.privatekey.expose_secret().is_empty())
+            .then(|| "rename `privatekey` to `key`".to_owned())
     }
 
     fn warning(&self) -> Option<String> {
@@ -273,6 +284,11 @@ impl Config {
                 .build()?,
         )?;
 
+        config.before_0_3_0 = credentials
+            .change()
+            .into_iter()
+            .chain(user.change())
+            .collect();
         config.keybindings = user.over(default_keybindings);
         if config.relays.is_empty() {
             config.relays = defaults.relays;
@@ -459,6 +475,10 @@ mod tests {
             "{:?}",
             loaded.warnings
         );
+        assert_eq!(
+            loaded.config.before_0_3_0,
+            [format!("delete from `keybindings.Home`: <f> ({action})")]
+        );
 
         Ok(())
     }
@@ -484,6 +504,8 @@ mod tests {
             "{:?}",
             loaded.warnings
         );
+        // 0.3.0 starts with this one.
+        assert_eq!(loaded.config.before_0_3_0, Vec::<String>::new());
 
         Ok(())
     }
@@ -574,6 +596,7 @@ mod tests {
             ["`privatekey` is deprecated and will be removed in 0.3.0: \
               rename it to `key`"]
         );
+        assert_eq!(loaded.config.before_0_3_0, ["rename `privatekey` to `key`"]);
 
         Ok(())
     }
@@ -615,6 +638,8 @@ mod tests {
             "{:?}",
             loaded.warnings
         );
+        // 0.3.0 starts with this one.
+        assert_eq!(loaded.config.before_0_3_0, Vec::<String>::new());
 
         Ok(())
     }

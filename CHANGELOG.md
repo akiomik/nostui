@@ -9,6 +9,8 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
 ### Added
 
 - `i` opens the selected author's timeline in a tab and `m` opens your mentions
@@ -54,10 +56,10 @@ that opens with **Breaking** can need something from you when you upgrade, and t
 ### Deprecated
 
 - `privatekey` in the configuration. It will be removed in 0.3.0: rename it to
-  `key`
+  `key`. nostui says so on the screen until you do
 - Keybindings to `Suspend`, `Tick`, `Render`, `Resume`, `Refresh` or `Help`. The
-  key does nothing and the log has a warning. From 0.3.0 they stop nostui from
-  starting
+  key does nothing, and nostui says on the screen which bindings to delete. From
+  0.3.0 they stop nostui from starting
 
 ### Removed
 
@@ -88,5 +90,6 @@ that opens with **Breaking** can need something from you when you upgrade, and t
   [private keys were compromised](https://emudhra.we-have-a-problem.com/). The
   v0.1.1 binaries accept one, so whoever holds such a key can pass for any relay
 
-[unreleased]: https://github.com/akiomik/nostui/compare/v0.1.1...HEAD
+[unreleased]: https://github.com/akiomik/nostui/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/akiomik/nostui/releases/tag/v0.2.0
 [releases]: https://github.com/akiomik/nostui/releases
